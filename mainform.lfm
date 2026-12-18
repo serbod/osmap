@@ -6,8 +6,8 @@ object Form1: TForm1
   Caption = 'Form1'
   ClientHeight = 483
   ClientWidth = 586
+  LCLVersion = '5.0.1.0'
   OnCreate = FormCreate
-  LCLVersion = '2.0.10.0'
   object panBottom: TPanel
     Left = 0
     Height = 60
@@ -34,8 +34,8 @@ object Form1: TForm1
       Width = 75
       Anchors = [akLeft, akBottom]
       Caption = 'Start'
-      OnClick = btnStartClick
       TabOrder = 1
+      OnClick = btnStartClick
     end
     object btnShow: TButton
       Left = 104
@@ -45,8 +45,8 @@ object Form1: TForm1
       Anchors = [akLeft, akBottom]
       Caption = 'Show'
       Enabled = False
-      OnClick = btnShowClick
       TabOrder = 2
+      OnClick = btnShowClick
     end
     object fseLat: TFloatSpinEdit
       Left = 312
@@ -88,8 +88,8 @@ object Form1: TForm1
       Top = 32
       Width = 75
       Caption = 'btnTest'
-      OnClick = btnTestClick
       TabOrder = 5
+      OnClick = btnTestClick
     end
     object edSearch: TEdit
       Left = 104

@@ -423,7 +423,7 @@ begin
   i := FLookupTable[ABuffer.TypeInfo.Index];
   if (i <> -1) and ABuffer.HasFeatureValue(i) then
   begin
-    AValue := StrToIntDef(ABuffer.GetValue(i), 0);
+    AValue := Byte(StrToIntDef(ABuffer.GetValue(i), 0));
     Result := True;
   end
   else

@@ -1,4 +1,12 @@
-﻿unit OsMapFormatMp;
+﻿(*
+  OsMap components for offline rendering and routing functionalities
+  based on OpenStreetMap data
+
+  Copyright (C) 2019  Sergey Bodrov
+
+  Load data from .mp (Mapa Polska) files
+*)
+unit OsMapFormatMp;
 
 {$ifdef FPC}
   {$mode objfpc}{$H+}
@@ -195,7 +203,7 @@ begin
   begin
     if IsArea and Assigned(TmpArea) then
     begin
-      // номер дома
+      // house number
       TmpArea.Rings[0].FeatureValueBuffer.SetFeatureValue(ftName, AValue);
     end
   end
@@ -204,7 +212,7 @@ begin
   begin
     if IsArea and Assigned(TmpArea) then
     begin
-      // улица
+      // street
       TmpArea.Rings[0].FeatureValueBuffer.SetFeatureValue(ftAddress, AValue);
     end
   end
@@ -213,7 +221,7 @@ begin
   begin
     if IsArea and Assigned(TmpArea) then
     begin
-      // уровень, ZOrder
+      // level, ZOrder
       TmpArea.Rings[0].FeatureValueBuffer.SetFeatureValue(ftLayer, AValue);
     end
   end;
@@ -382,7 +390,7 @@ begin
       TmpWay := TMapWay.Create();
       TmpWay.SetType(FManager.MapTypeConfig.GetTypeInfo('highway_trunk'));
     end;
-    $0A: // highway = track (грунтовка)
+    $0A: // highway = track (ground road, грунтовка)
     begin
       //TmpWay := TMapWay.Create();
       //TmpWay.SetType(FManager.MapTypeConfig.GetTypeInfo('highway_primary'));
@@ -451,14 +459,14 @@ begin
   end;
   if IsArea and Assigned(TmpArea) then
   begin
-    // номер дома, название участка
+    // house number, area name
     //TmpArea.Rings[0].FeatureValueBuffer.SetFeatureValue(ftName, UTF8ToSys(AValue));
     TmpArea.Rings[0].FeatureValueBuffer.SetFeatureValue(ftName, AValue);
   end
   else
   if IsWay and Assigned(TmpWay) then
   begin
-    // название дороги / реки
+    // name of road / river
     //TmpArea.Rings[0].FeatureValueBuffer.SetFeatureValue(ftName, UTF8ToSys(AValue));
     TmpWay.FeatureValueBuffer.SetFeatureValue(ftName, AValue);
   end;

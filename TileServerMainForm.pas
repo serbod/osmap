@@ -8,7 +8,7 @@ interface
 uses
   Classes, SysUtils, Forms, Controls, Graphics, Dialogs, ExtCtrls,
   lNetComponents, OsMapPainter, OsMapProjection, OsMapStyleConfig,
-  OsMapObjTypes, OsMapManager, OsMapFormatMp, OsMapTypes, OsMapGeometry,
+  OsMapObjTypes, OsMapManager, OsMapFormatMp, OsMapFormatPbf, OsMapTypes, OsMapGeometry,
   RFUtils
   {$ifdef AggPainter}
   , Agg2DGraphics, Agg2D, Agg2DControl, OsMapPainterAgg, fphttpserver

@@ -10,7 +10,7 @@ interface
 uses
   Classes, SysUtils, Forms, Controls, Graphics, Dialogs, ExtCtrls, StdCtrls,
   Spin, Menus, Types, OsMapPainter, OsMapProjection,
-  OsMapStyleConfig, OsMapObjTypes, OsMapManager, OsMapFormatMp, OsMapTypes,
+  OsMapStyleConfig, OsMapObjTypes, OsMapManager, OsMapFormatMp, OsMapFormatPbf, OsMapTypes,
   OsMapGeometry
   {$ifdef AggPainter}
   , OsMapPainterAgg, PainterAggForm
@@ -91,13 +91,16 @@ var
   Bitmap: TBitmap;
   gp: TGeoPoint;
 begin
-  ImportFromMpFile(FMapManager, 'minsk.mp');   // 26212 ways
-  ImportFromMpFile(FMapManager, 'minsk_obl.mp');
-  ImportFromMpFile(FMapManager, 'brest.mp');
-  ImportFromMpFile(FMapManager, 'gomel.mp');
-  ImportFromMpFile(FMapManager, 'grodno.mp');
-  ImportFromMpFile(FMapManager, 'mogilev.mp');
-  ImportFromMpFile(FMapManager, 'vitebsk.mp');
+  {ImportFromMpFile(MapManager, 'minsk.mp');   // 26212 ways
+  ImportFromMpFile(MapManager, 'minsk_obl.mp');
+  ImportFromMpFile(MapManager, 'brest.mp');
+  ImportFromMpFile(MapManager, 'gomel.mp');
+  ImportFromMpFile(MapManager, 'grodno.mp');
+  ImportFromMpFile(MapManager, 'mogilev.mp');
+  ImportFromMpFile(MapManager, 'vitebsk.mp');  }
+
+  ImportFromPbfFile(MapManager, 'malta-261214.osm.pbf');
+  //ImportFromPbfFile(MapManager, 'belarus-261214.osm.pbf');
 
   MapManager.SortAreas();
 
@@ -256,13 +259,14 @@ begin
         end;
       end;
 
-      Fsl.Add(Format('%s ZOrder=%d (%s) %s [Layer=%s; Name=%s]',
+      Fsl.Add(Format('%s ZOrder=%d (%s) %s [Layer=%s; Name=%s; Addr=%s]',
         [FMapManager.MapData.AreaList.Items[i].TypeInfo.TypeName,
         FMapManager.MapData.AreaList.Items[i].TypeInfo.ZOrder,
-        BoolToStr(FMapManager.MapData.AreaList.Items[i].Rings[0].DrawOptions.IsStyleVisible),
+        BoolToStr(FMapManager.MapData.AreaList.Items[i].Rings[0].DrawOptions.IsStyleVisible, 'show', 'invis'),
         s,
         FMapManager.MapData.AreaList.Items[i].Rings[0].FeatureValueBuffer.GetFeatureValue(ftLayer),
-        FMapManager.MapData.AreaList.Items[i].Rings[0].FeatureValueBuffer.GetFeatureValue(ftName)
+        FMapManager.MapData.AreaList.Items[i].Rings[0].FeatureValueBuffer.GetFeatureValue(ftName),
+        FMapManager.MapData.AreaList.Items[i].Rings[0].FeatureValueBuffer.GetFeatureValue(ftAddress)
         ]));
     end;
   end;

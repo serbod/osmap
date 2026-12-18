@@ -1102,14 +1102,14 @@ procedure TLabelLayouter.RegisterLabel(AProjection: TProjection;
   AParameter: TMapParameter; const APoint: TVertex2D;
   const ADataList: TLabelDataList; AObjectWidth: TReal);
 var
-  instance: TTextLabel;
+  TextLabel: TTextLabel;
   offset: TReal;
   i: Integer;
   d: TLabelData;
   element: TTextLabelElement;
 begin
-  instance := TTextLabel.Create();
-  instance.Priority := MaxInt;
+  TextLabel := TTextLabel.Create();
+  TextLabel.Priority := MaxInt;
 
   offset := -1;
   for i := 0 to ADataList.Count-1 do
@@ -1134,7 +1134,7 @@ begin
     end
     else
     begin
-      instance.Priority := min(instance.Priority, d.Priority);
+      TextLabel.Priority := min(TextLabel.Priority, d.Priority);
       // TODO: should we take style into account?
       // Qt allows to split text layout and style setup
       if Assigned(OnTextLayout) then
@@ -1158,10 +1158,10 @@ begin
         offset := offset + element.MapLabel.Height;
       end;
     end;
-    instance.elements.Add(element);
+    TextLabel.Elements.Add(element);
   end;
 
-  FTextLabelList.Add(instance);
+  FTextLabelList.Add(TextLabel);
 end;
 
 procedure TLabelLayouter.RegisterContourLabel(AProjection: TProjection;

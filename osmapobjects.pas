@@ -110,6 +110,8 @@ type
     { Coordinates of node }
     Coord: TGeoPoint;
 
+    procedure SetType(const AValue: TTypeInfo);
+
     function GetObjectFileRef(): TObjectFileRef; override;
     function GetType(): TTypeInfo; override; // FeatureValueBuffer.GetType()
 
@@ -421,6 +423,11 @@ begin
 end;
 
 { TMapNode }
+
+procedure TMapNode.SetType(const AValue: TTypeInfo);
+begin
+  FeatureValueBuffer.SetType(AValue);
+end;
 
 function TMapNode.GetObjectFileRef(): TObjectFileRef;
 begin

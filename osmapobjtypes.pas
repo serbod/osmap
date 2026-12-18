@@ -171,9 +171,9 @@ type
     procedure SetType(const AType: TTypeInfo);
     function GetType(): TTypeInfo;
 
-    { Get a feature description for the feature with the given index ([0..featureCount[) }
+    { Get a feature description for the feature with the given index (0..FeatureCount) }
     function GetFeatureInfo(AIndex: Integer): TFeatureInfo;
-    { Get a feature for the given index ([0..FeatureCount) }
+    { Get a feature for the given index (0..FeatureCount) }
     function GetFeature(AIndex: Integer): TFeature;
     { Return true, if the given feature is set (available), else false.
       aka HasFeature }
@@ -182,6 +182,7 @@ type
     function GetValue(AIndex: Integer): TFeatureValue;
     { Set a feature value, AIndex - index of feature in TypeInfo }
     procedure SetValue(AIndex: Integer; const AValue: TFeatureValue);
+
     { Set feature value for specified feature type }
     procedure SetFeatureValue(AFeatureType: TFeatureType; const AValue: TFeatureValue);
     { Return feature value for specified feature type }
