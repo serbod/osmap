@@ -81,6 +81,9 @@ type
     FileOffset: TFileOffset;
     { Offset after this node }
     NextFileOffset: TFileOffset;
+    {$ifdef DEBUG}
+    DebugStr: string;
+    {$endif}
 
     function GetObjectFileRef(): TObjectFileRef; virtual; abstract;
     function GetType(): TTypeInfo; virtual; abstract;
@@ -156,6 +159,9 @@ type
     BBox: TGeoBox;
     { Cached options for same zoom level }
     DrawOptions: TMapItemDrawOptions;
+    {$ifdef DEBUG}
+    DebugStr: string;
+    {$endif}
 
     procedure Init();
 

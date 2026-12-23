@@ -22,7 +22,9 @@ unit OsMapFormatPbf;
 {$ifdef DEBUG}
   {//$define DEBUG_PRIMITIVE_BLOCK}
   {//$define DEBUG_AREAS}
-  {//$define DEBUG_AREAS_RAW}
+  {//$define DEBUG_NODES}
+  {//$define DEBUG_WAYS}
+  {$define DEBUG_RELATIONS}
 {$endif}
 
 interface
@@ -32,9 +34,6 @@ uses
   OsMapTypes, OsMapGeometry, OsMapManager, OsMapObjects, OsMapObjTypes, OsMapObjFeatures,
   {$ifdef DEBUG}OsMapFiles,{$endif}
   OsMapPbfReader;
-
-const
-  PBF_INVALID_TAG_SLICE = -1;
 
 type
   { Simple hash map: OSM node/way id -> index in compact arrays }
@@ -148,11 +147,13 @@ type
     function HasTagKey(const ATagSlice: TPbfTagSlice; const AKey: string): Boolean;
     function TagSliceIsEmpty(const ATagSlice: TPbfTagSlice): Boolean; inline;
     function GetNodeTagValue(ANodeIndex: Integer; const AKey: string): string;
+    function TagSliceAsStr(const ATagSlice: TPbfTagSlice): string;
 
     procedure ApplyCommonTags(const ATagSlice: TPbfTagSlice; var ABuffer: TFeatureValueBuffer);
-    function ResolveWayAreaType(const ATagSlice: TPbfTagSlice; out AWayType, AAreaType: TTypeInfo): Boolean;
+    // AIsClosed - way begin=end
+    function ResolveWayAreaType(const ATagSlice: TPbfTagSlice; AIsClosed: Boolean;
+      out AWayType, AAreaType: TTypeInfo): Boolean;
     function ResolveNodeType(const ATagSlice: TPbfTagSlice): TTypeInfo;
-    function ResolveAreaType(const ATagSlice: TPbfTagSlice): TTypeInfo;
 
     procedure ProcessPrimitiveBlock(const ABlock: TPbfPrimitiveBlock);
     procedure ProcessNodes(const ABlock: TPbfPrimitiveBlock);
@@ -160,8 +161,10 @@ type
     procedure ProcessRelations(const ABlock: TPbfPrimitiveBlock);
     procedure EmitPendingWays;
     procedure EmitPendingRelations;
+    function TagsAsStr(const ABlock: TPbfPrimitiveBlock; const ATags: TPbfTagArray): string;
 
-    function IsClosedWayRefs(const ARefs: TIntegerDynArray; ARefCount: Integer): Boolean;
+    // True if first and last point in way is equal
+    function IsClosedWayRefs(ARefFirst, ARefCount: Integer): Boolean;
     function CoordsEqual(const A, B: TGeoPoint): Boolean;
     function AppendNodeRefsAsCoords(var ADest: TGeoPointArray; const ARefNodeIdx: TIntegerDynArray;
       ARefFirst, ARefCount: Integer; AReverse: Boolean; ASkipFirst: Boolean): Integer;
@@ -174,6 +177,9 @@ type
 function ImportFromPbfFile(AManager: TMapManager; const AFileName: string): Boolean;
 
 implementation
+
+const
+  PBF_INVALID_TAG_SLICE = -1;
 
 {$ifdef DEBUG}
 var
@@ -495,17 +501,22 @@ begin
 
   SetLength(FRelations, 0);
   FRelationCount := 0;
+  {$ifdef DEBUG}
+  sfw.Term();
+  {$endif}
 end;
 
 function TPbfFileImporter.AddNodeCoord(const ACoord: TGeoPoint): Integer;
+var
+  nGrow: Integer;
 begin
   Result := FNodeCount;
   if FNodeCount >= Length(FNodes) then
   begin
-    if FNodeCount = 0 then
-      SetLength(FNodes, 1024)
-    else
-      SetLength(FNodes, FNodeCount * 2);
+    nGrow := FNodeCount div 10;
+    if nGrow < $10000 then
+      nGrow := $10000;
+    SetLength(FNodes, FNodeCount + nGrow);
   end;
   FNodes[Result].Coord := ACoord;
   FNodes[Result].TagSlice.First := PBF_INVALID_TAG_SLICE;
@@ -534,6 +545,36 @@ begin
   if (ANodeIndex < 0) or (ANodeIndex >= FNodeCount) then
     Exit;
   Result := GetTagValue(FNodes[ANodeIndex].TagSlice, AKey);
+end;
+
+function TPbfFileImporter.TagsAsStr(const ABlock: TPbfPrimitiveBlock;
+  const ATags: TPbfTagArray): string;
+var
+  i: Integer;
+begin
+  Result := '';
+  for i := Low(ATags) to High(ATags) do
+  begin
+    if i > Low(ATags) then
+      Result := Result + '; ';
+    Result := Result + ABlock.StringTable[ATags[i].KeyId]
+      + '=' + ABlock.StringTable[ATags[i].ValId];
+  end;
+end;
+
+function TPbfFileImporter.TagSliceAsStr(const ATagSlice: TPbfTagSlice): string;
+var
+  i, n: Integer;
+begin
+  Result := '';
+  for i := 0 to ATagSlice.Count - 1 do
+  begin
+    if i > 0 then
+      Result := Result + '; ';
+    n := ATagSlice.First + i;
+    Result := Result + GetInternString(FTagPool[n].KeyId)
+      + '=' + GetInternString(FTagPool[n].ValId);
+  end;
 end;
 
 function TPbfFileImporter.GetTagValue(const ATagSlice: TPbfTagSlice; const AKey: string): string;
@@ -671,7 +712,7 @@ begin
   end;
 end;
 
-function TPbfFileImporter.ResolveWayAreaType(const ATagSlice: TPbfTagSlice;
+function TPbfFileImporter.ResolveWayAreaType(const ATagSlice: TPbfTagSlice; AIsClosed: Boolean;
   out AWayType, AAreaType: TTypeInfo): Boolean;
 var
   sAreaTag, sTypeName, sKey, sVal: string;
@@ -696,28 +737,61 @@ begin
 
     if sKey = 'highway' then
     begin
-      if (sVal = 'motorway') or (sVal = 'motorway_link') then sTypeName := 'highway_trunk'
-      else if (sVal = 'trunk') or (sVal = 'trunk_link') then sTypeName := 'highway_trunk'
-      else if (sVal = 'primary') or (sVal = 'primary_link') then sTypeName := 'highway_primary'
-      else if (sVal = 'secondary') or (sVal = 'secondary_link') then sTypeName := 'highway_secondary'
-      else if (sVal = 'tertiary') or (sVal = 'tertiary_link') then sTypeName := 'highway_secondary'
-      else if (sVal = 'residential') or (sVal = 'living_street') then sTypeName := 'highway_residential'
-      else if (sVal = 'service') then sTypeName := 'highway_service'
-      else if (sVal = 'construction') then sTypeName := 'highway_construction'
-      else if (sVal = 'footway') or (sVal = 'pedestrian') or (sVal = 'path') or (sVal = 'cycleway') then sTypeName := 'highway_path'
+      if (sVal = 'motorway')
+      or (sVal = 'motorway_link')
+      or (sVal = 'trunk')
+      or (sVal = 'trunk_link') then
+        sTypeName := 'highway_trunk'
+      else
+      if (sVal = 'primary')
+      or (sVal = 'primary_link') then
+        sTypeName := 'highway_primary'
+      else
+      if (sVal = 'secondary')
+      or (sVal = 'secondary_link') then
+        sTypeName := 'highway_secondary'
+      else
+      if (sVal = 'tertiary')
+      or (sVal = 'tertiary_link') then
+        sTypeName := 'highway_secondary'
+      else
+      if (sVal = 'residential')
+      or (sVal = 'living_street')
+      or ((sVal = 'pedestrian') and (not AIsClosed)) then
+        sTypeName := 'highway_residential'
+      else
+      if (sVal = 'service') then
+        sTypeName := 'highway_service'
+      else
+      if (sVal = 'construction') then
+        sTypeName := 'highway_construction'
+      else
+      if (sVal = 'footway')
+      or (sVal = 'path')
+      or (sVal = 'cycleway') then
+        sTypeName := 'highway_path'
       //else if (sVal = 'track') then sTypeName := 'railway_rail'
-      else if (sVal = 'tram') then sTypeName := 'railway_tram'
-      else sTypeName := 'highway_other';
+      else
+      if (sVal = 'tram') then
+        sTypeName := 'railway_tram'
+      else
+      if (sVal = 'pedestrian') and AIsClosed then
+        sTypeName := 'landuse_walking'
+      else
+        sTypeName := 'highway_other';
     end
     else
     if sKey = 'building' then
     begin
       if (sVal = 'house')
       or (sVal = 'apartments')
-      or (sVal = 'administrative')
-      or (sVal = 'hospital')
       then
         sTypeName := 'building_apartments'
+      else
+      if (sVal = 'administrative')
+      or (sVal = 'hospital')
+      then
+        sTypeName := 'building_social'
       else
       if (sVal = 'industrial')
       or (sVal = 'garages')
@@ -748,7 +822,7 @@ begin
       else if sVal = 'beach' then
       begin
         sTypeName := 'farmland';
-        IsArea := False;
+        IsArea := True;
       end
       else if sVal = 'coastline' then
       begin
@@ -763,7 +837,7 @@ begin
     begin
       if (sVal = 'forest') or (sVal = 'orchard') then sTypeName := 'forest'
       else if (sVal = 'residential') then sTypeName := 'landuse_residential'
-      else if (sVal = 'industrial') then sTypeName := 'landuse_industrial'
+      else if (sVal = 'industrial') or (sVal = 'construction') then sTypeName := 'landuse_industrial'
       else if (sVal = 'commercial') or (sVal = 'retail') then sTypeName := 'landuse_social'
       else if (sVal = 'grass') or (sVal = 'meadow') then sTypeName := 'grass'
       else if (sVal = 'farmland') or (sVal = 'farmyard') then sTypeName := 'farmland'
@@ -780,14 +854,16 @@ begin
         sTypeName := 'water';
         IsArea := True;
       end
-      else if (sVal = 'river') then
-        sTypeName := 'river'
+      else if (sVal = 'river') and AIsClosed then
+        sTypeName := 'water'
       else
-        sTypeName := 'waterway';
+        sTypeName := 'water_way';
     end
     else
     if sKey = 'railway' then
     begin
+      if sVal = 'construction' then Exit;
+      if sVal = 'subway' then Exit;
       sTypeName := 'railway_' + sVal;
       IsArea := False;
     end
@@ -796,14 +872,19 @@ begin
     begin
       if (sVal = 'park') or (sVal = 'garden') then
         sTypeName := 'forest'
-      else
+      else if (sVal = 'pitch') or (sVal = 'playground') then
+        sTypeName := 'landuse_sport'
+      else if sTypeName = '' then
         sTypeName := 'leisure';
-      IsArea := True;
+      IsArea := AIsClosed;
     end
     else
     if sKey = 'amenity' then
     begin
-      sTypeName := 'amenity';
+      if (sVal = 'parking') then sTypeName := 'landuse_parking'
+      else
+        sTypeName := 'amenity';
+      IsArea := AIsClosed;
     end
     else
     if sKey = 'boundary' then
@@ -812,12 +893,38 @@ begin
         sTypeName := 'admin_boundary'
       else
         sTypeName := 'boundary';
-      IsArea := False;
+      IsArea := AIsClosed;
+      Exit; // ignore boundaries
     end
     else
     if sKey = 'place' then
     begin
       // place areas are rare as ways; skip
+    end
+    else
+    if (sKey = 'barrier')
+    or (sKey = 'power')
+    or (sKey = 'building:part') then
+    begin
+      Exit; // ignore
+    end
+    else
+    if sKey = 'type' then
+    begin
+      if sVal = 'route' then Exit; // ignore
+      if sVal = 'boundary' then Exit; // ignore
+    end
+    else
+    if sKey = 'man_made' then
+    begin
+      if sVal = 'bridge' then // can be area
+      begin
+        if AIsClosed then
+          sTypeName := 'landuse_other'
+        else
+          Exit; // ignore
+      end;
+      if sVal = 'pipeline' then Exit; // ignore
     end
     else
     if sKey = 'area' then
@@ -847,10 +954,7 @@ begin
     AWayType := FManager.MapTypeConfig.GetTypeInfo(sTypeName);
     if (AWayType = nil) or AWayType.IsIgnore then
     begin
-      if sTypeName = 'river' then
-        AWayType := FManager.MapTypeConfig.GetTypeInfo('water_way');
-      //if (AWayType = nil) or AWayType.IsIgnore then
-      //  AWayType := FManager.MapTypeConfig.GetTypeInfo('highway_road');
+      AWayType := FManager.MapTypeConfig.GetTypeInfo('highway_other');
     end;
   end;
 
@@ -858,9 +962,9 @@ begin
          or ((AAreaType <> nil) and (not AAreaType.IsIgnore));
 end;
 
-function TPbfFileImporter.IsClosedWayRefs(const ARefs: TIntegerDynArray; ARefCount: Integer): Boolean;
+function TPbfFileImporter.IsClosedWayRefs(ARefFirst, ARefCount: Integer): Boolean;
 begin
-  Result := (ARefCount >= 4) and (ARefs[0] = ARefs[ARefCount - 1]);
+  Result := (ARefCount >= 4) and (FWayRefNodeIdxPool[ARefFirst] = FWayRefNodeIdxPool[ARefFirst + ARefCount - 1]);
 end;
 
 function TPbfFileImporter.CoordsEqual(const A, B: TGeoPoint): Boolean;
@@ -911,7 +1015,7 @@ end;
 function TPbfFileImporter.AddWay(const AId: Int64; const ARefNodeIdx: TIntegerDynArray; ARefCount: Integer;
   ATagFirst: Integer; ATagCount: Word): Integer;
 var
-  i, OldIdx: Integer;
+  i, nGrow, OldIdx: Integer;
 begin
   Result := -1;
   if ARefCount < 2 then
@@ -919,18 +1023,18 @@ begin
 
   if FWayCount >= Length(FWays) then
   begin
-    if FWayCount = 0 then
-      SetLength(FWays, 1024)
-    else
-      SetLength(FWays, FWayCount * 2);
+    nGrow := FWayCount div 8;
+    if nGrow < $10000 then
+      nGrow := $10000;
+    SetLength(FWays, FWayCount + nGrow);
   end;
 
   if (FWayRefNodeIdxCount + ARefCount) > Length(FWayRefNodeIdxPool) then
   begin
-    if Length(FWayRefNodeIdxPool) = 0 then
-      SetLength(FWayRefNodeIdxPool, 4096)
-    else
-      SetLength(FWayRefNodeIdxPool, (FWayRefNodeIdxCount + ARefCount) * 2);
+    nGrow := (FWayRefNodeIdxCount + ARefCount) div 8;
+    if nGrow < $10000 then
+      nGrow := $10000;
+    SetLength(FWayRefNodeIdxPool, (FWayRefNodeIdxCount + ARefCount) + nGrow);
   end;
 
   Result := FWayCount;
@@ -965,7 +1069,7 @@ end;
 
 procedure TPbfFileImporter.ProcessRelations(const ABlock: TPbfPrimitiveBlock);
 var
-  i, n, j, mCount: Integer;
+  i, n, j, nGrow, mCount: Integer;
   relRec: TPbfRelationRec;
   src: TPbfRelation;
 begin
@@ -975,10 +1079,10 @@ begin
   n := Length(ABlock.Relations);
   if (FRelationCount + n) > Length(FRelations) then
   begin
-    if Length(FRelations) = 0 then
-      SetLength(FRelations, 256 + n)
-    else
-      SetLength(FRelations, (FRelationCount + n) * 2);
+    nGrow := (FRelationCount + n) div 8;
+    if nGrow < $1000 then
+      nGrow := $1000;
+    SetLength(FRelations, (FRelationCount + n) + nGrow);
   end;
 
   for i := 0 to n - 1 do
@@ -986,15 +1090,25 @@ begin
     src := ABlock.Relations[i];
     relRec.Id := src.Id;
 
+    {$ifdef DEBUG_PRIMITIVE_BLOCK}
+    // tags
+    _Log(Format('==Rel Id=%d Tags=%s', [src.Id, TagsAsStr(ABlock, src.Tags)]));
+    // members
+    for j := 0 to Length(src.Members) - 1 do
+    begin
+      _Log(Format('-Member Ref=%d Type=%d Role=%s', [src.Members[j].Ref, Ord(src.Members[j].MemberType), src.Members[j].Role]));
+    end;
+    {$endif}
+
     // Intern relation tags (block string-table IDs -> global string IDs).
     if Length(src.Tags) > 0 then
     begin
       if (FTagPoolCount + Length(src.Tags)) > Length(FTagPool) then
       begin
-        if Length(FTagPool) = 0 then
-          SetLength(FTagPool, 256)
-        else
-          SetLength(FTagPool, (FTagPoolCount + Length(src.Tags)) * 2);
+        nGrow := (FTagPoolCount + Length(src.Tags)) div 8;
+        if nGrow < $1000 then
+          nGrow := $1000;
+        SetLength(FTagPool, (FTagPoolCount + Length(src.Tags)) + nGrow);
       end;
       relRec.TagSlice.First := FTagPoolCount;
       relRec.TagSlice.Count := Word(Length(src.Tags));
@@ -1028,20 +1142,6 @@ begin
   end;
 end;
 
-function TPbfFileImporter.ResolveAreaType(const ATagSlice: TPbfTagSlice): TTypeInfo;
-var
-  WayType, AreaType: TTypeInfo;
-begin
-  Result := nil;
-  WayType := nil;
-  AreaType := nil;
-  if ResolveWayAreaType(ATagSlice, WayType, AreaType) then
-  begin
-    if (AreaType <> nil) and (not AreaType.IsIgnore) then
-      Result := AreaType;
-  end;
-end;
-
 procedure TPbfFileImporter.EmitPendingWays;
 var
   i, j, refFirst, refCount: Integer;
@@ -1062,44 +1162,37 @@ begin
     if (not w.HasCoords) or (w.RefCount < 2) then
       Continue;
 
-    if not ResolveWayAreaType(w.TagSlice, WayType, AreaType) then
+    {$ifdef DEBUG_WAYS_RAW}
+    // own tags
+    s := TagSliceAsStr(w.TagSlice);
+    _Log(Format('==Way Id=%d Tags=%s', [w.Id, s]));
+    // nodes tags
+    for j := 0 to refCount - 1 do
+    begin
+      s := TagSliceAsStr(FNodes[FWayRefNodeIdxPool[refFirst + j]].TagSlice);
+      if s <> '' then
+        _Log(Format('-Node Id=%d Tags=%s', [FNodeIndex.FKeys[FWayRefNodeIdxPool[refFirst + j]], s]));
+    end;
+    {$endif}
+
+    if not ResolveWayAreaType(w.TagSlice, IsClosedWayRefs(w.RefFirst, w.RefCount), WayType, AreaType) then
       Continue;
 
     IsArea := (AreaType <> nil) and (not AreaType.IsIgnore);
+
     refFirst := w.RefFirst;
     refCount := w.RefCount;
-    FirstCoord := FNodes[FWayRefNodeIdxPool[refFirst]].Coord;
-    LastCoord := FNodes[FWayRefNodeIdxPool[refFirst + refCount - 1]].Coord;
 
     // If mapped as area but geometry is not closed, fall back to way where possible.
+    {FirstCoord := FNodes[FWayRefNodeIdxPool[refFirst]].Coord;
+    LastCoord := FNodes[FWayRefNodeIdxPool[refFirst + refCount - 1]].Coord;
     if IsArea and (not CoordsEqual(FirstCoord, LastCoord)) then
     begin
       if (WayType <> nil) and (not WayType.IsIgnore) then
         IsArea := False
       else
         Continue;
-    end;
-
-    {$ifdef DEBUG_AREAS_RAW}
-    s := '';
-    // own tags
-    for ii := 0 to w.TagSlice.Count-1 do
-      s := s + GetTagKeyByIndex(w.TagSlice, ii)
-         + '=' + GetTagValueByIndex(w.TagSlice, ii) + '; ';
-    _Log(Format('==Area Id=%d Tags=%s', [w.Id, s]));
-    // nodes tags
-    for j := 0 to refCount - 1 do
-    begin
-      s := '';
-      for ii := 0 to FNodes[FWayRefNodeIdxPool[refFirst + j]].TagSlice.Count-1 do
-      begin
-        s := s + GetTagKeyByIndex(FNodes[FWayRefNodeIdxPool[refFirst + j]].TagSlice, ii)
-           + '=' + GetTagValueByIndex(FNodes[FWayRefNodeIdxPool[refFirst + j]].TagSlice, ii) + '; ';
-      end;
-      if s <> '' then
-        _Log(Format('-Node Id=%d Tags=%s', [FNodeIndex.FKeys[FWayRefNodeIdxPool[refFirst + j]], s]));
-    end;
-    {$endif}
+    end; }
 
     // Ways consumed by multipolygon relations are not emitted as standalone areas.
     if w.UsedByRelation and IsArea then
@@ -1115,6 +1208,9 @@ begin
       MapArea.Rings[0].FeatureValueBuffer.SetType(AreaType);
       ApplyCommonTags(w.TagSlice, MapArea.Rings[0].FeatureValueBuffer);
       MapArea.FileOffset := w.Id;
+      {$ifdef DEBUG}
+      MapArea.DebugStr := 'Tags: ' + TagSliceAsStr(w.TagSlice);
+      {$endif}
 
       for j := 0 to refCount - 1 do
         AppendGeoPointToArray(MapArea.Rings[0].Nodes, FNodes[FWayRefNodeIdxPool[refFirst + j]].Coord);
@@ -1145,6 +1241,9 @@ begin
       MapWay.FeatureValueBuffer.SetType(WayType);
       ApplyCommonTags(w.TagSlice, MapWay.FeatureValueBuffer);
       MapWay.FileOffset := w.Id;
+      {$ifdef DEBUG}
+      MapWay.DebugStr := 'Tags: ' + TagSliceAsStr(w.TagSlice);
+      {$endif}
 
       for j := 0 to refCount - 1 do
         AppendGeoPointToArray(MapWay.Nodes, FNodes[FWayRefNodeIdxPool[refFirst + j]].Coord);
@@ -1177,7 +1276,14 @@ var
   IsAnyRing: Boolean;
   MemberWayIdx: Integer;
   w: TPbfWayRec;
+  s: string;
 begin
+  SetLength(SegRefFirst, 0);
+  SetLength(SegRefCount, 0);
+  SetLength(SegUsed, 0);
+  SetLength(SegRoleOuter, 0);
+  SetLength(SegWayIndex, 0);
+
   for r := 0 to FRelationCount - 1 do
   begin
     rel := FRelations[r];
@@ -1191,27 +1297,26 @@ begin
     // Determine area type from relation tags (prefer explicit area mapping).
     WayType := nil;
     AreaType := nil;
-    if ResolveWayAreaType(rel.TagSlice, WayType, AreaType) then
-    begin
-      if (AreaType = nil) or AreaType.IsIgnore then
-      begin
-        // Boundary/multipolygon relations often carry non-area-typed tags in this
-        // simple mapper (e.g. boundary=administrative -> way type). Use it as area type.
-        if (WayType <> nil) and (not WayType.IsIgnore) then
-          AreaType := WayType
-        else
-          AreaType := nil;
-      end;
-    end
-    else
+    if not ResolveWayAreaType(rel.TagSlice, True, WayType, AreaType) then
       AreaType := nil;
 
+    {$ifdef DEBUG_RELATIONS}
+    if Assigned(AreaType) then
+      s := AreaType.TypeName
+    else
+      s := '';
+    _Log(Format('Rel (%s) Id=%d Tags=%s', [s, rel.Id, TagSliceAsStr(rel.TagSlice)]));
+    {$endif}
+
+    if Assigned(AreaType) and AreaType.IsIgnore then
+    begin
+      {$ifdef DEBUG_RELATIONS}
+      _Log('Skip, type ignored');
+      {$endif}
+      Continue;
+    end;
+
     // Collect way member segments (as refs into node-index pool)
-    SetLength(SegRefFirst, 0);
-    SetLength(SegRefCount, 0);
-    SetLength(SegUsed, 0);
-    SetLength(SegRoleOuter, 0);
-    SetLength(SegWayIndex, 0);
     segCount := 0;
 
     for m := 0 to Length(rel.Members) - 1 do
@@ -1220,18 +1325,43 @@ begin
         Continue;
       sRole := rel.Members[m].Role;
       if (sRole <> 'outer') and (sRole <> 'inner') and (sRole <> '') then
+      begin
+        {$ifdef DEBUG_RELATIONS}
+        _Log(Format('Skip member [%d] Role=%s', [m, sRole]));
+        {$endif}
         Continue;
+      end;
 
       if not FindWayIndex(rel.Members[m].Ref, MemberWayIdx) then
+      begin
+        {$ifdef DEBUG_RELATIONS}
+        _Log(Format('Skip member [%d] Way ref=%d not found', [m, rel.Members[m].Ref]));
+        {$endif}
         Continue;
+      end;
 
       w := FWays[MemberWayIdx];
       if w.RefCount < 2 then
+      begin
+        {$ifdef DEBUG_RELATIONS}
+        _Log(Format('Skip member [%d] Way ref=%d ref_count=%d', [m, rel.Members[m].Ref, w.RefCount]));
+        {$endif}
         Continue;
+      end;
 
       // If relation has no area tags, infer type from first outer member way.
       if (AreaType = nil) and (sRole <> 'inner') then
-        AreaType := ResolveAreaType(w.TagSlice);
+      begin
+        ResolveWayAreaType(w.TagSlice, IsClosedWayRefs(w.RefFirst, w.RefCount), WayType, AreaType);
+        {$ifdef DEBUG_RELATIONS}
+        s := '';
+        if Assigned(WayType) then
+          s := s + ' WayType=' + WayType.TypeName;
+        if Assigned(AreaType) then
+          s := s + ' AreaType=' + AreaType.TypeName;
+        _Log(Format('Member [%d] Way ref=%d %s', [m, rel.Members[m].Ref, s]));
+        {$endif}
+      end;
 
       if segCount >= Length(SegRefFirst) then
       begin
@@ -1260,6 +1390,9 @@ begin
       SegWayIndex[segCount] := MemberWayIdx;
       Inc(segCount);
     end;
+    // !!!
+    if rel.Id = 19788 then
+      beep;
 
     if (segCount = 0) or (AreaType = nil) or AreaType.IsIgnore then
       Continue;
@@ -1269,6 +1402,10 @@ begin
     MapArea.Rings[0].FeatureValueBuffer.SetType(AreaType);
     ApplyCommonTags(rel.TagSlice, MapArea.Rings[0].FeatureValueBuffer);
     MapArea.FileOffset := rel.Id;
+    {$ifdef DEBUG}
+    MapArea.DebugStr := 'Tags: ' + TagSliceAsStr(rel.TagSlice);
+    //MapArea.Rings[0].DebugStr := 'Tags: ' + TagSliceAsStr(rel.TagSlice);
+    {$endif}
 
     // Rebuild rings list
     SetLength(MapArea.Rings, 0);
@@ -1289,6 +1426,7 @@ begin
         Continue;
       StartPt := RingCoords[0];
       EndPt := RingCoords[High(RingCoords)];
+      MemberWayIdx := SegWayIndex[i];
 
       // try to extend until closed or no match
       for k := 0 to segCount - 1 do
@@ -1342,6 +1480,9 @@ begin
       else
         MapArea.Rings[ringCount].Ring := OUTER_RING_ID + 1;
       MapArea.Rings[ringCount].Nodes := Copy(RingCoords);
+      {$ifdef DEBUG}
+      MapArea.Rings[ringCount].DebugStr := 'Tags: ' + TagSliceAsStr(FWays[MemberWayIdx].TagSlice);
+      {$endif}
       Inc(ringCount);
       IsAnyRing := True;
     end;
@@ -1379,20 +1520,18 @@ end;
 
 procedure TPbfFileImporter.ProcessNodes(const ABlock: TPbfPrimitiveBlock);
 var
-  i, j, NodeIndex: Integer;
+  i, j, nGrow, NodeIndex: Integer;
   PbfNode: TPbfNode;
   Coord: TGeoPoint;
   NodeType: TTypeInfo;
   MapNode: TMapNode;
   HasUsefulTags: Boolean;
   TagSlice: TPbfTagSlice;
-  {$ifdef DEBUG_PRIMITIVE_BLOCK}
-  s: string;
-  {$endif}
 begin
   for i := 0 to Length(ABlock.Nodes) - 1 do
   begin
     PbfNode := ABlock.Nodes[i];
+
     Coord.Init(PbfNode.Lat, PbfNode.Lon);
     NodeIndex := AddNodeCoord(Coord);
     FNodeIndex.Add(PbfNode.Id, NodeIndex);
@@ -1404,10 +1543,10 @@ begin
     // Intern tags once into global pool and store slice on node (for future use by ways).
     if (FTagPoolCount + Length(PbfNode.Tags)) > Length(FTagPool) then
     begin
-      if Length(FTagPool) = 0 then
-        SetLength(FTagPool, 256)
-      else
-        SetLength(FTagPool, (FTagPoolCount + Length(PbfNode.Tags)) * 2);
+      nGrow := (FTagPoolCount + Length(PbfNode.Tags)) div 8;
+      if nGrow < $1000 then
+        nGrow := $1000;
+      SetLength(FTagPool, (FTagPoolCount + Length(PbfNode.Tags)) + nGrow);
     end;
     TagSlice.First := FTagPoolCount;
     TagSlice.Count := Word(Length(PbfNode.Tags));
@@ -1420,10 +1559,7 @@ begin
     FNodes[NodeIndex].TagSlice := TagSlice;
 
     {$ifdef DEBUG_PRIMITIVE_BLOCK}
-    s := '';
-    for j := 0 to Length(PbfNode.Tags)-1 do
-      s := s + ABlock.StringTable[PbfNode.Tags[j].KeyId] + '=' + ABlock.StringTable[PbfNode.Tags[j].ValId] + '; ';
-    _Log(Format('Node Id=%d Lat=%f Lon=%f Tags=%s', [PbfNode.Id, PbfNode.Lat, PbfNode.Lon, s]));
+    _Log(Format('Node Id=%d Lat=%f Lon=%f Tags=%s', [PbfNode.Id, PbfNode.Lat, PbfNode.Lon, TagsAsStr(ABlock, PbfNode.Tags)]));
     {$endif}
 
     NodeType := ResolveNodeType(TagSlice);
@@ -1441,14 +1577,11 @@ end;
 
 procedure TPbfFileImporter.ProcessWays(const ABlock: TPbfPrimitiveBlock);
 var
-  i, j, NodeIndex, RefCount: Integer;
+  i, j, nGrow, NodeIndex, RefCount: Integer;
   w: TPbfWay;
   RefNodeIdx: TIntegerDynArray;
   IsOk: Boolean;
   TagSlice: TPbfTagSlice;
-  {$ifdef DEBUG_PRIMITIVE_BLOCK}
-  s: string;
-  {$endif}
 begin
   for i := 0 to Length(ABlock.Ways) - 1 do
   begin
@@ -1457,10 +1590,7 @@ begin
       Continue;
 
     {$ifdef DEBUG_PRIMITIVE_BLOCK}
-    s := '';
-    for j := 0 to Length(w.Tags)-1 do
-      s := s + ABlock.StringTable[w.Tags[j].KeyId] + '=' + ABlock.StringTable[w.Tags[j].ValId] + '; ';
-    _Log(Format('Way Id=%d Refs=%d Tags=%s', [w.Id, Length(w.Refs), s]));
+    _Log(Format('Way Id=%d Refs=%d Tags=%s', [w.Id, Length(w.Refs), TagsAsStr(ABlock, w.Tags)]));
     {$endif}
 
     // Resolve node refs to node indices now (fast and compact). Keep only indices.
@@ -1484,10 +1614,10 @@ begin
     begin
       if (FTagPoolCount + Length(w.Tags)) > Length(FTagPool) then
       begin
-        if Length(FTagPool) = 0 then
-          SetLength(FTagPool, 256)
-        else
-          SetLength(FTagPool, (FTagPoolCount + Length(w.Tags)) * 2);
+        nGrow := (FTagPoolCount + Length(w.Tags)) div 8;
+        if nGrow < $1000 then
+          nGrow := $1000;
+        SetLength(FTagPool, (FTagPoolCount + Length(w.Tags)) + nGrow);
       end;
       TagSlice.First := FTagPoolCount;
       TagSlice.Count := Word(Length(w.Tags));
@@ -1527,10 +1657,6 @@ begin
   ProcessWays(ABlock);
   // Collect relations for post-pass (after all ways from all blocks are known)
   ProcessRelations(ABlock);
-
-  {$ifdef DEBUG}
-  sfw.Term();
-  {$endif}
 end;
 
 function TPbfFileImporter.Import(AManager: TMapManager; const AFileName: string): Boolean;
@@ -1564,6 +1690,13 @@ begin
           // skip header
         end;
       end;
+
+      // truncate unused array items
+      SetLength(FRelations, FRelationCount);
+      SetLength(FWays, FWayCount);
+      SetLength(FWayRefNodeIdxPool, FWayRefNodeIdxCount);
+      SetLength(FNodes, FNodeCount);
+      SetLength(FTagPool, FTagPoolCount);
 
       // Assemble multipolygon/boundary relations and emit remaining ways/areas.
       EmitPendingRelations();

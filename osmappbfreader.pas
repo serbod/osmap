@@ -890,11 +890,6 @@ begin
   if (IdCount <> LatCount) or (IdCount <> LonCount) then
     PbfError('PBF: DenseNodes id/lat/lon count mismatch');
 
-  SetLength(Ids, IdCount);
-  SetLength(Lats, LatCount);
-  SetLength(Lons, LonCount);
-  SetLength(KeysVals, KVCount);
-
   // Build nodes with delta decoding
   IdDelta := 0;
   LatDelta := 0;

@@ -1350,8 +1350,10 @@ var
   Res: Integer;
   {$ENDIF}
 begin
+  if AStr = '' then
+    Exit;
   //if not FLock.Acquire then Exit;
-  if FUnflushedCount = 0 then
+  if fh = 0 then
   begin
     Res := FileOpen(FileName, (fmOpenReadWrite or fmShareDenyNone));
     {$IFDEF FPC}
@@ -1388,13 +1390,13 @@ begin
 
   if fh <> 0 then
   begin
-    if AStr <> '' then
-      FileWrite(fh, AStr[1], Length(AStr));
+    FileWrite(fh, AStr[1], Length(AStr));
     //Flush(f); // forced flush data from buffer to file
-    Inc(FUnflushedCount);
+
+    // another forced flush
+    //Inc(FUnflushedCount);
     if FUnflushedCount > 10 then
     begin
-      // another forced flush
       FUnflushedCount := 0;
       //CloseFile(f);
       FileClose(fh);
@@ -1406,7 +1408,7 @@ end;
 
 procedure TSimpleFileWriter.Term();
 begin
-  if FUnflushedCount > 0 then
+  if fh <> 0 then
   begin
     FUnflushedCount := 0;
     FileClose(fh);
