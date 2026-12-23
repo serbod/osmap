@@ -622,6 +622,8 @@ begin
       Continue;
     for el in TextLabel.Elements.Items do
     begin
+      if not el.IsVisible then
+        Continue;
       if (el.LabelData.DataType = ldtText) then
         elementRectangle.Init(el.x, el.y, el.MapLabel.Width, el.MapLabel.Height)
       else

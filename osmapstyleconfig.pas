@@ -689,9 +689,10 @@ begin
   else
   begin
     // create default style
+    // todo: style from config
     TmpStyle := TTextStyle.Create();
     TmpStyle.Name := s;
-    (TmpStyle as TTextStyle).TextColor.InitRandom();
+    (TmpStyle as TTextStyle).TextColor.InitRandom(); // !!!
     (TmpStyle as TTextStyle).IsAutoSize := True;
     AddStyleByName(s, TmpStyle);
     ATextStyles.Add(TmpStyle as TTextStyle);
@@ -704,17 +705,18 @@ var
   TmpStyle: TStyle;
   s: string;
 begin
+  Result := nil;
   s := ABuffer.TypeInfo.TypeName + '_Icon';
   TmpStyle := GetStyleByName(s);
   if Assigned(TmpStyle) and (TmpStyle is TIconStyle) then
-    Result := (TmpStyle as TIconStyle)
-  else
+    Result := (TmpStyle as TIconStyle);
+  {else
   begin
     // create default style
     Result := TIconStyle.Create();
     Result.Name := s;
     AddStyleByName(s, Result);
-  end;
+  end; }
 end;
 
 function TStyleConfig.GetAreaBorderTextStyle

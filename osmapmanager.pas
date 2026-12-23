@@ -458,7 +458,38 @@ begin
 end;
 
 procedure TMapManager.SortAreas();
+var
+  i, ii, nCount, nSwaps: Integer;
+  TmpArea: TMapArea;
+  TmpRing: TMapAreaRing;
 begin
+  // sort rings inside areas
+  for i := 0 to MapData.AreaList.Count-1 do
+  begin
+    TmpArea := MapData.AreaList.Items[i];
+    nCount := Length(TmpArea.Rings);
+    if nCount <= 1 then
+      Continue;
+
+    // simple bubble sort
+    nSwaps := 1;
+    while nSwaps > 0 do
+    begin
+      nSwaps := 0;
+      for ii := 0 to nCount-2 do
+      begin
+        if TmpArea.Rings[ii].Ring > TmpArea.Rings[ii+1].Ring then
+        begin
+          TmpRing := TmpArea.Rings[ii];
+          TmpArea.Rings[ii] := TmpArea.Rings[ii+1];
+          TmpArea.Rings[ii+1] := TmpRing;
+          Inc(nSwaps);
+        end;
+      end;
+    end;
+  end;
+
+  // sort areas
   MapData.AreaList.Sort(@CompareAreas);
 end;
 

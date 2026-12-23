@@ -531,13 +531,14 @@ var
   i: Integer;
 begin
   a := EarthRadiusMeter;   // length of semi-major axis of the ellipsoid (radius at equator)
-  b := 6356752.314245;     // length of semi-minor axis of the ellipsoid (radius at the poles)
+  b := 6356752.3142451795; // length of semi-minor axis of the ellipsoid (radius at the poles)
   f := 1 / 298.257223563;  // WGS-84 ellipsiod
   phi1 := aLat * M_PI / 180;
   phi2 := bLat * M_PI / 180;
   lambda1 := aLon * M_PI / 180;
   lambda2 := bLon * M_PI / 180;
   a2b2b2 := (a * a - b * b) / (b * b);
+  //a2b2b2 := f * (2.0 - f) / ((1.0 - f) * (1.0 - f)); // less precision loss
 
   omega := lambda2 - lambda1;
 

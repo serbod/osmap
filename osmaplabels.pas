@@ -329,6 +329,11 @@ type
     FLayoutViewport: TDoubleRectangle;
     FLayoutOverlap: TReal;  // overlap ratio used for label layouting
     FLabelPathLayoutMode: TLabelPathLayoutMode;
+    // reusable collision buffers between layout passes
+    FIconCanvas, FLabelCanvas, FOverlayCanvas: TQWordArray;
+    FMasks: array of TMapMask;
+    FCanvases: array of PQWordArray;
+    FScratchMask: TMapMask;
 
     //FOnGlyphBoundingBox: TOnGlyphBoundingBox;
     FOnTextLayout: TOnTextLayout;
@@ -405,7 +410,15 @@ begin
       Result := 1
     else
     if A.Elements.Items[0].X = B.Elements.Items[0].X then
-      Result := 0
+    begin
+      if A.Elements.Items[0].Y < B.Elements.Items[0].Y then
+        Result := 1
+      else
+      if A.Elements.Items[0].Y = B.Elements.Items[0].Y then
+        Result := 0
+      else
+        Result := -1;
+    end
     else
       Result := -1;
   end
@@ -425,7 +438,15 @@ begin
       Result := 1
     else
     if A.Glyphs[0].TrPosition.X = B.Glyphs[0].TrPosition.X then
-      Result := 0
+    begin
+      if A.Glyphs[0].TrPosition.Y < B.Glyphs[0].TrPosition.Y then
+        Result := 1
+      else
+      if A.Glyphs[0].TrPosition.Y = B.Glyphs[0].TrPosition.Y then
+        Result := 0
+      else
+        Result := -1;
+    end
     else
       Result := -1;
   end
@@ -665,6 +686,8 @@ begin
   RowFrom := 0;
   RowTo := 0;
   SetLength(D, ARowSize);
+  if ARowSize > 0 then
+    FillChar(D[0], ARowSize * SizeOf(UInt64), 0);
 end;
 
 procedure TMapMask.Assign(const AOther: TMapMask);
@@ -699,7 +722,12 @@ begin
 
   iTo := (ARect.X + ARect.Width);
   if (iTo < 0) or (CellFrom >= size()) then
+  begin
+    CellTo := CellFrom - 1;
+    RowFrom := 0;
+    RowTo := -1;
     Exit; // mask is outside viewport, keep it blank
+  end;
   CellTo := iTo div 64;
   CellToBit := (ARect.X + ARect.Width) mod 64;
   if (CellToBit = 0) then
@@ -826,14 +854,9 @@ var
   contourLabelPadding, overlayLabelPadding: TReal;
   i, iLabel, iContour: Integer;
   rowSize: Int64;
-  iconCanvas: TQWordArray;
-  labelCanvas: TQWordArray;
-  overlayCanvas: TQWordArray;
   currentLabel: TTextLabel;
   currentContourLabel: TContourLabel;
   //m: TMapMask;
-  masks: array of TMapMask;
-  canvases: array of PQWordArray;
   eli, glyphCnt, gi: Integer;
   visibleElementsCount: Integer;
   element: TTextLabelElement;
@@ -843,6 +866,15 @@ var
   pCanvas: PQWordArray;
   IsCollision: Boolean;
   pGlyph: ^TMapGlyph;
+  canvasSize: Integer;
+
+  procedure PrepareCanvas(var ACanvas: TQWordArray; ACount: Integer);
+  begin
+    SetLength(ACanvas, ACount);
+    if ACount > 0 then
+      FillChar(ACanvas[0], ACount * SizeOf(UInt64), 0);
+  end;
+
 begin
   iconPadding := AProjection.MillimetersToPixels(AParameter.IconPadding);
   labelPadding := AProjection.MillimetersToPixels(AParameter.LabelPadding);
@@ -859,9 +891,11 @@ begin
 
   // compute collisions, hide some labels
   rowSize := Trunc((FLayoutViewport.Width / 64)+1);
-  SetLength(iconCanvas, Trunc(rowSize * FLayoutViewport.Height));
-  SetLength(labelCanvas, Trunc(rowSize * FLayoutViewport.Height));
-  SetLength(overlayCanvas, Trunc(rowSize * FLayoutViewport.Height));
+  canvasSize := Trunc(rowSize * FLayoutViewport.Height);
+  PrepareCanvas(FIconCanvas, canvasSize);
+  PrepareCanvas(FLabelCanvas, canvasSize);
+  PrepareCanvas(FOverlayCanvas, canvasSize);
+  FScratchMask.Init(rowSize);
 
   iLabel := 0;
   iContour := 0;
@@ -879,28 +913,29 @@ begin
 
     if Assigned(currentLabel) and Assigned(currentContourLabel) then
     begin
-      if (currentLabel.Priority < currentContourLabel.Priority) then
+      // higher priority labels are processed first to reserve space
+      if (currentLabel.Priority > currentContourLabel.Priority) then
         currentContourLabel := nil
       else
-      if (currentLabel.Priority > currentContourLabel.Priority) then
+      if (currentLabel.Priority < currentContourLabel.Priority) then
         currentLabel := nil;
     end;
 
     if Assigned(currentLabel) then
     begin
       visibleElementsCount := 0;
-      SetLength(masks, currentLabel.Elements.Count);
-      for i := 0 to Length(masks)-1 do
-        masks[i].Init(rowSize);
+      SetLength(FMasks, currentLabel.Elements.Count);
+      for i := 0 to Length(FMasks)-1 do
+        FMasks[i].Init(rowSize);
 
-      SetLength(canvases, currentLabel.Elements.Count);
-      for i := 0 to Length(canvases)-1 do
-        canvases[i] := nil;
+      SetLength(FCanvases, currentLabel.Elements.Count);
+      for i := 0 to Length(FCanvases)-1 do
+        FCanvases[i] := nil;
 
       for eli := 0 to currentLabel.Elements.Count-1 do
       begin
         element := currentLabel.Elements.Items[eli];
-        pRow := Addr(masks[eli]);
+        pRow := Addr(FMasks[eli]);
 
         if element.LabelData.DataType in [ldtIcon, ldtSymbol] then
           padding := iconPadding
@@ -915,12 +950,12 @@ begin
                        floor(element.Y - FLayoutViewport.Y - padding),
                        0, 0);
 
-        pCanvas := Addr(labelCanvas);
+        pCanvas := Addr(FLabelCanvas);
         if (element.labelData.DataType in [ldtIcon, ldtSymbol]) then
         begin
           rectangle.width := ceil(element.LabelData.IconWidth + 2*padding);
           rectangle.height := ceil(element.LabelData.IconHeight + 2*padding);
-          pCanvas := Addr(iconCanvas);
+          pCanvas := Addr(FIconCanvas);
           {$ifdef DEBUG_LABEL_LAYOUTER}
           if (element.labelData.DataType = ldtIcon) then
             Writeln('Test icon ', element.LabelData.IconStyle.IconName)
@@ -941,7 +976,7 @@ begin
           rectangle.Height := ceil(element.MapLabel.Height + 2*padding);
 
           if (IsOverlay(element.labelData)) then
-            pCanvas := Addr(overlayCanvas);
+            pCanvas := Addr(FOverlayCanvas);
         end;
         pRow^.Prepare(rectangle);
         IsCollision := CheckLabelCollision(pCanvas^, pRow^, Trunc(FLayoutViewport.Height));
@@ -949,7 +984,7 @@ begin
         if (not IsCollision) then
         begin
           Inc(visibleElementsCount);
-          canvases[eli] := pCanvas;
+          FCanvases[eli] := pCanvas;
         end;
         {$ifdef DEBUG_LABEL_LAYOUTER}
         if IsCollision then
@@ -966,8 +1001,8 @@ begin
         // mark all labels at once
         for eli := 0 to currentLabel.Elements.Count-1 do
         begin
-          if Assigned(canvases[eli]) then
-            MarkLabelPlace(canvases[eli]^, masks[eli], Trunc(FLayoutViewport.Height));
+          if Assigned(FCanvases[eli]) then
+            MarkLabelPlace(FCanvases[eli]^, FMasks[eli], Trunc(FLayoutViewport.Height));
         end;
       end;
 
@@ -983,10 +1018,6 @@ begin
       {$endif}
 
       IsCollision := False;
-      SetLength(masks, glyphCnt);
-      for i := 0 to glyphCnt-1 do
-        masks[i].Init(rowSize);
-
       gi := 0;
       while (not IsCollision) and (gi < glyphCnt) do
       begin
@@ -995,14 +1026,22 @@ begin
                        Trunc(pGlyph^.TrPosition.Y - FLayoutViewport.Y - contourLabelPadding),
                        Trunc(pGlyph^.TrWidth + 2 * contourLabelPadding),
                        Trunc(pGlyph^.TrHeight + 2 * contourLabelPadding));
-        masks[gi].Prepare(rectangle);
-        IsCollision := IsCollision or CheckLabelCollision(labelCanvas, masks[gi], Trunc(FLayoutViewport.Height));
+        FScratchMask.Prepare(rectangle);
+        IsCollision := IsCollision or CheckLabelCollision(FLabelCanvas, FScratchMask, Trunc(FLayoutViewport.Height));
         Inc(gi);
       end;
       if (not IsCollision) then
       begin
-        for gi :=0 to glyphCnt-1 do
-          MarkLabelPlace(labelCanvas, masks[gi], Trunc(FLayoutViewport.Height));
+        for gi := 0 to glyphCnt-1 do
+        begin
+          pGlyph := Addr(currentContourLabel.Glyphs[gi]);
+          rectangle.Init(Trunc(pGlyph^.TrPosition.X - FLayoutViewport.X - contourLabelPadding),
+                         Trunc(pGlyph^.TrPosition.Y - FLayoutViewport.Y - contourLabelPadding),
+                         Trunc(pGlyph^.TrWidth + 2 * contourLabelPadding),
+                         Trunc(pGlyph^.TrHeight + 2 * contourLabelPadding));
+          FScratchMask.Prepare(rectangle);
+          MarkLabelPlace(FLabelCanvas, FScratchMask, Trunc(FLayoutViewport.Height));
+        end;
       end
       else
       begin
@@ -1139,6 +1178,7 @@ begin
       // Qt allows to split text layout and style setup
       if Assigned(OnTextLayout) then
       begin
+        // calculate MapLabel width/height in pixels for actual renderer
         OnTextLayout(element.MapLabel,
           AProjection, AParameter,
           d.Text, d.FontSize,
@@ -1194,6 +1234,10 @@ begin
       { object width } 0.0,
       { enable wrapping } False,
       { contour label } True);
+
+  // never spin when text has no measurable advance (empty text or zero font)
+  if TmpLabel.Width <= 0 then
+    Exit;
 
   // text should be rendered with 0x0 coordinate as left baseline
   // we want to move label little bit bottom, near to line center
@@ -1318,7 +1362,6 @@ begin
       end
       else
         ContLabel.Free();
-      offset := offset + TmpLabel.Width + ALabelData.ContourLabelSpace;
     end
     else
     if LabelPathLayoutMode = lplmPath then
@@ -1326,6 +1369,7 @@ begin
       if ALabelPath.GetLength < TmpLabel.Width then
       begin
         ContLabel.Free();
+        offset := offset + TmpLabel.Width + ALabelData.ContourLabelSpace;
         Continue;
       end;
 
@@ -1347,7 +1391,11 @@ begin
       end;
 
       FContourLabelList.Add(ContLabel);
-    end;
+    end
+    else
+      ContLabel.Free();
+
+    offset := offset + TmpLabel.Width + ALabelData.ContourLabelSpace;
 
   end;
 end;

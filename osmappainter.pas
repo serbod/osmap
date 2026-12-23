@@ -1736,6 +1736,7 @@ begin
     and (AProjection.Magnification.Level > TextStyle.ScaleAndFadeMagLevel)
     then
     begin
+      // fading text
       dFactor := AProjection.Magnification.Level - TextStyle.ScaleAndFadeMagLevel;
       LbData.FontSize := AProjection.MillimetersToPixels(TextStyle.SizeMM);
       if dFactor > 1 then
