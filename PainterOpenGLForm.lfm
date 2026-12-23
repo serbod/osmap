@@ -1,0 +1,56 @@
+object FormPainterOpenGL: TFormPainterOpenGL
+  Left = 300
+  Height = 400
+  Top = 200
+  Width = 500
+  Caption = 'FormPainterOpenGL'
+  ClientHeight = 400
+  ClientWidth = 500
+  OnCreate = FormCreate
+  OnDestroy = FormDestroy
+  PopupMenu = PopupMenu1
+  LCLVersion = '2.0.8.0'
+  object OpenGLControl1: TOpenGLControl
+    Left = 0
+    Height = 400
+    Top = 0
+    Width = 500
+    Align = alClient
+    AutoResizeViewport = True
+    MultiSampling = 4
+    OnMouseDown = OpenGLControl1MouseDown
+    OnMouseMove = OpenGLControl1MouseMove
+    OnMouseUp = OpenGLControl1MouseUp
+    OnMouseWheel = OpenGLControl1MouseWheel
+    OnPaint = OpenGLControl1Paint
+    OnResize = OpenGLControl1Resize
+  end
+  object PopupMenu1: TPopupMenu
+    left = 300
+    top = 120
+    object miAddLabel: TMenuItem
+      Caption = 'Add label'
+      OnClick = miAddLabelClick
+    end
+    object miAddSymbol: TMenuItem
+      Caption = 'Add symbol'
+      OnClick = miAddSymbolClick
+    end
+    object miAddLayer: TMenuItem
+      Caption = 'Add layer'
+      OnClick = miAddLayerClick
+    end
+    object miRemoveLast: TMenuItem
+      Caption = 'Remove last label/symbol'
+      OnClick = miRemoveLastClick
+    end
+    object miRemoveLayer: TMenuItem
+      Caption = 'Remove demo layer'
+      OnClick = miRemoveLayerClick
+    end
+    object miResetView: TMenuItem
+      Caption = 'Reset view'
+      OnClick = miResetViewClick
+    end
+  end
+end

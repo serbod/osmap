@@ -2,14 +2,16 @@ unit MainForm;
 
 {$mode objfpc}{$H+}
 
-{$define AggPainter}
+{$define OpenGLPainter}
+{//$define AggPainter}
 {//$define BGRAPainter}
 
 interface
 
 uses
   Classes, SysUtils, Forms, Controls, Graphics, Dialogs, ExtCtrls, StdCtrls,
-  Spin, Menus, Types, OsMapPainter, OsMapProjection,
+  Spin, Menus, Buttons, Types, IniFiles,
+  OsMapPainter, OsMapProjection, OsMapObjects,
   OsMapStyleConfig, OsMapObjTypes, OsMapManager, OsMapFormatMp, OsMapFormatPbf, OsMapTypes,
   OsMapGeometry
   {$ifdef AggPainter}
@@ -18,6 +20,9 @@ uses
   {$ifdef BGRAPainter}
   , OsMapPainterBGRA, PainterBgraForm
   {$endif}
+  {$ifdef OpenGLPainter}
+  , OsMapPainterOpenGL, PainterOpenGLForm
+  {$endif}
   ;
 
 type
@@ -25,6 +30,8 @@ type
   { TForm1 }
 
   TForm1 = class(TForm)
+    btnInfo: TBitBtn;
+    btnLog: TBitBtn;
     btnStart: TButton;
     btnShow: TButton;
     btnTest: TButton;
@@ -32,11 +39,15 @@ type
     fseLat: TFloatSpinEdit;
     fseLon: TFloatSpinEdit;
     lbState: TLabel;
+    memoInfo: TMemo;
+    memoLog: TMemo;
     MenuItem1: TMenuItem;
     miOsmTileTest: TMenuItem;
     miLoadMapFiles: TMenuItem;
     miSaveMapFiles: TMenuItem;
     panBottom: TPanel;
+    panInfo: TPanel;
+    panLog: TPanel;
     pmMain: TPopupMenu;
     seMagLevel: TSpinEdit;
     Timer100ms: TTimer;
@@ -44,6 +55,8 @@ type
       Shift: TShiftState; X, Y: Integer);
     procedure Agg2DControl1MouseMove(Sender: TObject; Shift: TShiftState; X,
       Y: Integer);
+    procedure btnInfoClick(Sender: TObject);
+    procedure btnLogClick(Sender: TObject);
     procedure btnShowClick(Sender: TObject);
     procedure btnStartClick(Sender: TObject);
     procedure btnTestClick(Sender: TObject);
@@ -67,10 +80,25 @@ type
     FMapPainter: TMapPainterBGRA;
     FPainterForm: TFormPainterBGRA;
     {$endif}
+    {$ifdef OpenGLPainter}
+    FMapPainter: TMapPainterOpenGL;
+    FPainterForm: TFormPainterOpenGL;
+    {$endif}
 
     Fsl: TStringList;
+    FIsStarted: Boolean;
+
+    procedure ReadIni();
+
+    procedure LoadMap(AFileName: string);
+
+    procedure PrepareLoadedMaps();
+
+    procedure RenderAt(ALat, ALon: TReal; AMagLevel: Integer);
   public
+    procedure RenderMap(ALat, ALon: TReal; AMagLevel: Integer);
     procedure ShowObjectsAt(ALon, ALat: Real);
+    procedure LogMsg(AMsg: string);
 
     property MapManager: TMapManager read FMapManager;
   end;
@@ -87,38 +115,7 @@ uses Math;
 { TForm1 }
 
 procedure TForm1.btnStartClick(Sender: TObject);
-var
-  Bitmap: TBitmap;
-  gp: TGeoPoint;
 begin
-  {ImportFromMpFile(MapManager, 'minsk.mp');   // 26212 ways
-  ImportFromMpFile(MapManager, 'minsk_obl.mp');
-  ImportFromMpFile(MapManager, 'brest.mp');
-  ImportFromMpFile(MapManager, 'gomel.mp');
-  ImportFromMpFile(MapManager, 'grodno.mp');
-  ImportFromMpFile(MapManager, 'mogilev.mp');
-  ImportFromMpFile(MapManager, 'vitebsk.mp');  }
-
-  ImportFromPbfFile(MapManager, 'malta-261214.osm.pbf');
-  //ImportFromPbfFile(MapManager, 'belarus-261214.osm.pbf');
-
-  MapManager.SortAreas();
-
-  {Bitmap := Image1.Picture.Bitmap;
-  Bitmap.PixelFormat := TPixelFormat.pf32bit;
-
-  FMapPainter.Agg2D.Attach(Bitmap.ScanLine[Bitmap.Height - 1], Bitmap.Width, Bitmap.Height,
-    -Bitmap.Width * 4); }
-
-  // position to first object
-  if FMapManager.MapData.AreaList.Count > 0 then
-  begin
-    if FMapManager.MapData.AreaList[0].GetCenter(gp) then
-    begin
-      fseLat.Value := gp.Lat;
-      fseLon.Value := gp.Lon;
-    end;
-  end;
   btnStart.Enabled := False;
   btnShow.Enabled := True;
 end;
@@ -137,15 +134,22 @@ end;
 
 procedure TForm1.FormCreate(Sender: TObject);
 begin
+  panInfo.Visible := False;
+  panLog.Visible := False;
+
   {$ifdef AggPainter}
   FPainterForm := TFormPainterAgg.Create(Self);
   {$endif}
   {$ifdef BGRAPainter}
   FPainterForm := TFormPainterBGRA.Create(Self);
   {$endif}
+  {$ifdef OpenGLPainter}
+  FPainterForm := TFormPainterOpenGL.Create(Self);
+  {$endif}
   FPainterForm.Parent := Self;
   FPainterForm.Align := alClient;
   FPainterForm.BorderStyle := bsNone;
+  FPainterForm.SendToBack();
   FPainterForm.Visible := True;
 
   FMapProjection := TMercatorProjection.Create();
@@ -163,12 +167,18 @@ begin
   FMapPainter := TMapPainterBGRA.Create(FMapManager.MapStyleConfig, FPainterForm.Canvas);
   FPainterForm.Bitmap := FMapPainter.Bitmap;
   {$endif}
+  {$ifdef OpenGLPainter}
+  FMapPainter := TMapPainterOpenGL.Create(FMapManager.MapStyleConfig);
+  FPainterForm.Scene := FMapPainter.Scene;
+  {$endif}
 
   FMapManager.MapPainter := FMapPainter;
 
 
   Fsl := TStringList.Create();
   //btnStartClick(nil);
+
+  FIsStarted := False;
 end;
 
 procedure TForm1.FormMouseWheel(Sender: TObject; Shift: TShiftState;
@@ -210,12 +220,8 @@ end;
 
 procedure TForm1.miLoadMapFilesClick(Sender: TObject);
 begin
-  MapManager.LoadWaysFromFile(MapManager.WaysFileName);
-  MapManager.LoadAreasFromFile(MapManager.AreasFileName);
-  MapManager.SortAreas();
-  btnStart.Enabled := False;
-  btnShow.Enabled := True;
-  //ShowMessage('Loaded!');
+  LoadMap('map.mbd');
+  PrepareLoadedMaps();
 end;
 
 procedure TForm1.miSaveMapFilesClick(Sender: TObject);
@@ -227,6 +233,13 @@ end;
 
 procedure TForm1.Timer100msTimer(Sender: TObject);
 begin
+  if not FIsStarted then
+  begin
+    FIsStarted := True;
+    ReadIni();
+    btnShow.Click();
+  end;
+
   lbState.Caption := FMapManager.MapPainter.GetStateStr();
   {$ifdef AggPainter}
   FPainterForm.Agg2DControl1.Invalidate();
@@ -235,64 +248,211 @@ begin
   {$endif}
 end;
 
+procedure TForm1.ReadIni();
+var
+  ini: TIniFile;
+  n: Integer;
+  s: string;
+begin
+  ini := TIniFile.Create('test.ini');
+  try
+    // autoload maps
+    n := ini.ReadInteger('main', 'AutoLoadMaps', 0);
+    if n <> 0 then
+    begin
+      s := ini.ReadString('maps', 'map' + IntToStr(n), '');
+      LoadMap(s);
+      PrepareLoadedMaps();
+    end;
+
+    // set start point and zoom
+    fseLat.Value := ini.ReadFloat('main', 'StartPointLat', fseLat.Value);
+    fseLon.Value := ini.ReadFloat('main', 'StartPointLon', fseLon.Value);
+    seMagLevel.Value := ini.ReadInteger('main', 'StartMagLevel', seMagLevel.Value);
+
+  finally
+    FreeAndNil(ini);
+  end;
+end;
+
+procedure TForm1.LoadMap(AFileName: string);
+var
+  sExt: string;
+  dt1, dt2: TDateTime;
+begin
+  if (AFileName = '') then
+    Exit;
+  if not FileExists(AFileName) then
+    Exit;
+  sExt := LowerCase(ExtractFileExt(AFileName));
+
+  dt1 := Now();
+  if sExt = '.mp' then
+    ImportFromMpFile(MapManager, AFileName)
+  else if sExt = '.pbf' then
+    ImportFromPbfFile(MapManager, AFileName)
+  else if sExt = '.mbd' then
+  begin
+    MapManager.LoadWaysFromFile(MapManager.WaysFileName);
+    MapManager.LoadAreasFromFile(MapManager.AreasFileName);
+  end;
+  dt2 := Now();
+
+  LogMsg(Format('Map %s loaded (%s)', [ExtractFileName(AFileName), FormatDateTime('nn:ss.zzz', dt2-dt1)]));
+end;
+
+procedure TForm1.PrepareLoadedMaps();
+var
+  Bitmap: TBitmap;
+  gp: TGeoPoint;
+  dt1, dt2: TDateTime;
+begin
+  dt1 := Now();
+  MapManager.SortAreas();
+  dt2 := Now();
+
+  LogMsg(Format('Areas sorted (%s)', [FormatDateTime('nn:ss.zzz', dt2-dt1)]));
+
+  {Bitmap := Image1.Picture.Bitmap;
+  Bitmap.PixelFormat := TPixelFormat.pf32bit;
+
+  FMapPainter.Agg2D.Attach(Bitmap.ScanLine[Bitmap.Height - 1], Bitmap.Width, Bitmap.Height,
+    -Bitmap.Width * 4); }
+
+  // position to first object
+  if FMapManager.MapData.AreaList.Count > 0 then
+  begin
+    if FMapManager.MapData.AreaList[0].GetCenter(gp) then
+    begin
+      fseLat.Value := gp.Lat;
+      fseLon.Value := gp.Lon;
+    end;
+  end;
+  btnShow.Enabled := True;
+end;
+
 procedure TForm1.ShowObjectsAt(ALon, ALat: Real);
 var
   i, ii: Integer;
   mpt: TGeoPoint;
+  TmpArea: TMapArea;
+  TmpWay: TMapWay;
   s, ss: string;
   pDrawOptions: Pointer;
 begin
   FSl.Clear();
   mpt.Init(ALat, ALon);
+  // areas
   for i := 0 to FMapManager.MapData.AreaList.Count-1 do
   begin
-    if FMapManager.MapData.AreaList.Items[i].Rings[0].IsPointInside(mpt) then
+    TmpArea := FMapManager.MapData.AreaList.Items[i];
+    if TmpArea.Rings[0].IsPointInside(mpt) then
     begin
       s := '';
-      pDrawOptions := Addr(FMapManager.MapData.AreaList.Items[i].Rings[0].DrawOptions);
+      pDrawOptions := Addr(TmpArea.Rings[0].DrawOptions);
 
-      for ii := 0 to FMapManager.MapPainter.AreaDataList.Count-1 do
+      {for ii := 0 to FMapManager.MapPainter.AreaDataList.Count-1 do
       begin
         if FMapManager.MapPainter.AreaDataList.PItems[ii]^.pDrawOptions = pDrawOptions then
         begin
-          s := Format('(%d:%d)', [ii, FMapManager.MapData.AreaList.Items[i].FileOffset]);
+          s := Format('(%d:%d)', [ii, TmpArea.FileOffset]);
         end;
-      end;
+      end; }
 
-      Fsl.Add(Format('%s ZOrder=%d (%s) %s [Layer=%s; Name=%s; Addr=%s]',
-        [FMapManager.MapData.AreaList.Items[i].TypeInfo.TypeName,
-        FMapManager.MapData.AreaList.Items[i].TypeInfo.ZOrder,
-        BoolToStr(FMapManager.MapData.AreaList.Items[i].Rings[0].DrawOptions.IsStyleVisible, 'show', 'invis'),
-        s,
-        FMapManager.MapData.AreaList.Items[i].Rings[0].FeatureValueBuffer.GetFeatureValue(ftLayer),
-        FMapManager.MapData.AreaList.Items[i].Rings[0].FeatureValueBuffer.GetFeatureValue(ftName),
-        FMapManager.MapData.AreaList.Items[i].Rings[0].FeatureValueBuffer.GetFeatureValue(ftAddress)
+      Fsl.Add(Format('%s id=%d ZOrder=%d (%s) Rings=%d',
+        [TmpArea.TypeInfo.TypeName,
+        TmpArea.FileOffset,
+        TmpArea.TypeInfo.ZOrder,
+        BoolToStr(TmpArea.Rings[0].DrawOptions.IsStyleVisible, 'show', 'invis'),
+        Length(TmpArea.Rings)
         ]));
+      Fsl.Add('Layer=' + TmpArea.Rings[0].FeatureValueBuffer.GetFeatureValue(ftLayer));
+      Fsl.Add('Name=' + TmpArea.Rings[0].FeatureValueBuffer.GetFeatureValue(ftName));
+      Fsl.Add('Addr=' + TmpArea.Rings[0].FeatureValueBuffer.GetFeatureValue(ftAddress));
+      {$ifdef DEBUG}
+      Fsl.Add(TmpArea.DebugStr);
+      for ii := 0 to Length(TmpArea.Rings)-1 do
+      Fsl.Add('Ring[' + IntToStr(ii) + '] ' + TmpArea.Rings[0].DebugStr);
+      {$endif}
+      Fsl.Add('');
     end;
   end;
 
-  ss := FSl.Text;
-  ShowMessage(ss);
+  // ways
+  for i := 0 to FMapManager.MapData.WayList.Count-1 do
+  begin
+    TmpWay := FMapManager.MapData.WayList.Items[i];
+    if TmpWay.GetBoundingBox().IsIncludes(mpt) then
+    begin
+      s := '';
+      Fsl.Add(Format('%s id=%d ZOrder=%d (%s) Nodes=%d',
+        [TmpWay.GetType().TypeName,
+        TmpWay.FileOffset,
+        TmpWay.GetType().ZOrder,
+        BoolToStr(TmpWay.DrawOptions.IsStyleVisible, 'show', 'invis'),
+        Length(TmpWay.Nodes)
+        ]));
+      Fsl.Add('Layer=' + TmpWay.FeatureValueBuffer.GetFeatureValue(ftLayer));
+      Fsl.Add('Name=' + TmpWay.FeatureValueBuffer.GetFeatureValue(ftName));
+      Fsl.Add('Addr=' + TmpWay.FeatureValueBuffer.GetFeatureValue(ftAddress));
+      {$ifdef DEBUG}
+      Fsl.Add(TmpWay.DebugStr);
+      {$endif}
+      Fsl.Add('');
+    end;
+  end;
+
+  memoInfo.Lines.Assign(Fsl);
+  if not panInfo.Visible then
+    btnInfo.Click();
 end;
 
-procedure TForm1.btnShowClick(Sender: TObject);
+procedure TForm1.LogMsg(AMsg: string);
+begin
+  memoLog.Append(AMsg);
+end;
+
+procedure TForm1.RenderAt(ALat, ALon: TReal; AMagLevel: Integer);
 var
   Coord: TGeoPoint;
   MagLev: Byte;
+  ProjWidth, ProjHeight: Integer;
 begin
-  Coord.Lat := fseLat.Value; // 53.89579
-  Coord.Lon := fseLon.Value; // 27.54783
-  //Maglev := MAG_LEVEL_DETAIL;
-  Maglev := Byte(seMagLevel.Value);
-  //{$ifdef AggPainter}
+  Coord.Lat := ALat;
+  Coord.Lon := ALon;
+  MagLev := Byte(AMagLevel);
+
+  ProjWidth := FPainterForm.Width;
+  ProjHeight := FPainterForm.Height;
+  {$ifdef OpenGLPainter}
+  FMapPainter.ViewportWidth := FPainterForm.Width;
+  FMapPainter.ViewportHeight := FPainterForm.Height;
+  ProjWidth := FPainterForm.Width * OpenGLBuildScale;
+  ProjHeight := FPainterForm.Height * OpenGLBuildScale;
+  {$endif}
+
   FMapProjection.Setup(Coord, 0, Magnification(MagLev), Screen.PixelsPerInch,
-    FPainterForm.Width, FPainterForm.Height);
-  //{$endif}
+    ProjWidth, ProjHeight);
 
   FMapManager.MapProjection := FMapProjection;
   FMapManager.Render();
 
-  //Agg2DControl1.Invalidate();
+  {$ifdef OpenGLPainter}
+  FPainterForm.OpenGLControl1.Invalidate;
+  {$endif}
+end;
+
+procedure TForm1.RenderMap(ALat, ALon: TReal; AMagLevel: Integer);
+begin
+  fseLat.Value := ALat;
+  fseLon.Value := ALon;
+  seMagLevel.Value := AMagLevel;
+  RenderAt(ALat, ALon, AMagLevel);
+end;
+
+procedure TForm1.btnShowClick(Sender: TObject);
+begin
+  RenderAt(fseLat.Value, fseLon.Value, seMagLevel.Value);
 end;
 
 procedure TForm1.Agg2DControl1MouseMove(Sender: TObject; Shift: TShiftState; X,
@@ -306,6 +466,18 @@ begin
     fseLat.Value := Coord.Lat;
     fseLon.Value := Coord.Lon;
   end;
+end;
+
+procedure TForm1.btnInfoClick(Sender: TObject);
+begin
+  panInfo.Visible := not panInfo.Visible;
+  btnInfo.BringToFront;
+end;
+
+procedure TForm1.btnLogClick(Sender: TObject);
+begin
+  panLog.Visible := not panLog.Visible;
+  btnLog.BringToFront;
 end;
 
 procedure TForm1.Agg2DControl1MouseDown(Sender: TObject; Button: TMouseButton;

@@ -11,7 +11,8 @@ uses
   OsMapObjects, OsMapParameters, OsMapObjTypes, OsMapTags, OsMapFiles,
   OsMapUtils, OsMapObjFeatures, OsMapStyleConfig, OsMapLabels, OsMapTransform,
   OsMapPainterAgg, OsMapProjection, OsMapManager, OsMapFormatMp, OsMapFormatPbf, OsMapPbfReader,
-  OsMapDataFiles, PainterAggForm, PainterBgraForm;
+  OsMapDataFiles, PainterAggForm, PainterBgraForm, OsMapSceneOpenGL,
+  OsMapPainterOpenGL, PainterOpenGLForm;
 
 {$R *.res}
 
