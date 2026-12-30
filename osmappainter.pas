@@ -90,6 +90,7 @@ type
     LineWidth: TReal;           // Line width in pixels
     IsStartClosed: Boolean;      // The end of the way is closed, it does not lead to another way or area
     IsEndClosed: Boolean;        // The end of the way is closed, it does not lead to another way or area
+    SortGroup: Integer;          // Paint order group: 0 - normal ways, 1 - ground/coastline
   end;
 
   TWayDataCompare = function(const A, B: TWayData): Integer;
@@ -126,6 +127,7 @@ type
     pDrawOptions: PMapItemDrawOptions;
     TransStart: Integer;         // Start of coordinates in transformation buffer
     TransEnd: Integer;           // End of coordinates in transformation buffer
+    Lat: TLatitude;              // Latitude of the way (for Mercator width scale)
   end;
 
   { TWayPathDataList }
@@ -163,6 +165,9 @@ type
     TransStart: Integer;         // Start of coordinates in transformation buffer
     TransEnd: Integer;           // End of coordinates in transformation buffer
     Clippings: array of TPolyData; // Clipping polygons to be used during drawing of this area
+    AreaIndex: Integer;          // Paint order: index in area list (-1 for ground tiles)
+    SubIndex: Integer;           // Paint order inside one area (fill, border styles)
+    Lat: TLatitude;              // Latitude of the ring (for Mercator width scale)
   end;
   PAreaData = ^TAreaData;
   TAreaDataCompare = function(const A, B: TAreaData): Integer;
@@ -280,7 +285,8 @@ type
     procedure PrepareArea(const AStyleConfig: TStyleConfig;
                      const AProjection: TProjection;
                      const AParameter: TMapParameter;
-                     const AArea: TMapArea);
+                     const AArea: TMapArea;
+                     AOrderIndex: Integer);
 
     procedure PrepareAreaLabel(const AStyleConfig: TStyleConfig;
                      const AProjection: TProjection;
@@ -443,6 +449,9 @@ type
     FContourLabelSpace: TReal;     // Same value as in MapParameter but converted to pixel
     FShieldGridSizeHoriz: TReal;   // Width of a cell for shield label placement
     FShieldGridSizeVert: TReal;    // Height of a cell for shield label placement
+    { Latitude of the object currently being prepared. Used to convert ground
+      widths (meters) to Mercator world pixels in world projection mode. }
+    FCurrentLat: TLatitude;
 
   protected
     { Useful global helper functions. }
@@ -585,7 +594,10 @@ type
     { Get current renderer state description, for debugging }
     function GetStateStr(): string;
 
+    { check areas valid }
     procedure CheckDebug(AMapData: TMapData);
+    { debug output }
+    procedure LogMsg(const AStr: string);
 
     {  }
     function Draw(AProjection: TProjection;
@@ -597,6 +609,27 @@ type
     function DrawMap(AProjection: TProjection;
                      AParameter: TMapParameter;
                      AData: TMapData): Boolean; virtual;
+
+    { --- Per-object preparation API (used by background object builder) --- }
+
+    { Draw only ground background fill for the current projection. }
+    procedure DrawBackgroundGround(const AProjection: TProjection;
+                     const AParameter: TMapParameter);
+    { Initialize per-level state before preparing single objects. }
+    procedure BeginObjectPrepare(const AProjection: TProjection;
+                     const AParameter: TMapParameter);
+    { Prepare geometry and label candidates of a single area object. }
+    function PrepareAreaObject(const AProjection: TProjection;
+                     const AParameter: TMapParameter;
+                     const AArea: TMapArea; AOrderIndex: Integer): Boolean;
+    { Prepare geometry and label candidates of a single way object. }
+    function PrepareWayObject(const AProjection: TProjection;
+                     const AParameter: TMapParameter;
+                     const AWay: TMapWay): Boolean;
+    { Prepare label candidates of a single node object. }
+    function PrepareNodeObject(const AProjection: TProjection;
+                     const AParameter: TMapParameter;
+                     const ANode: TMapNode): Boolean;
 
     property IsBusy: Boolean read FIsBusy;
     property CurrentStep: TRenderSteps read FCurStep;
@@ -1071,6 +1104,8 @@ var
   LanesSpace, LaneOffset: TReal;
 begin
   Result := False;
+  FCurrentLat := (AWay.GetBoundingBox().MinCoord.Lat +
+    AWay.GetBoundingBox().MaxCoord.Lat) / 2.0;
   if (not IsVisibleWay(AProjection, AWay.GetBoundingBox(), 10)) then
     Exit;
 
@@ -1140,6 +1175,7 @@ begin
 
     WayData.Ref := ARef;
     WayData.LineWidth := LineWidth;
+    WayData.SortGroup := 0;
 
     //if (not IsVisibleWay(AProjection, AWay.GetBoundingBox(), LineWidth / 2)) then
     //  Continue;
@@ -1185,6 +1221,7 @@ begin
       WayPathData.pDrawOptions := Addr(AWay.DrawOptions);
       WayPathData.TransStart := TransStart;
       WayPathData.TransEnd := TransEnd;
+      WayPathData.Lat := FCurrentLat;
 
       FWayPathDataList.Append(WayPathData);
 
@@ -1316,8 +1353,9 @@ end;
 
 procedure TMapPainter.PrepareArea(const AStyleConfig: TStyleConfig;
   const AProjection: TProjection; const AParameter: TMapParameter;
-  const AArea: TMapArea);
+  const AArea: TMapArea; AOrderIndex: Integer);
 var
+  SubIndex: Integer;
   td: array of TPolyData;
   nodes: TGeoPointArray;
   RingId, BorderStyleIndex: Integer;
@@ -1378,6 +1416,7 @@ var
 begin
   SetLength(td, Length(AArea.Rings));
   FBorderStyles.Clear();
+  SubIndex := 0;
 
   {for i := 0 to Length(AArea.Rings)-1 do
   begin
@@ -1413,8 +1452,8 @@ begin
       if not pRing^.DrawOptions.IsStyleVisible then
         Continue;
 
-      if (pRing^.Ring <> RingId) then
-        Continue;
+      //if (pRing^.Ring <> RingId) then   //??
+      //  Continue;
 
       AreaData.IsOuter := pRing^.IsOuterRing();
       if (not AreaData.IsOuter) or pRing^.GetType().IsIgnore then
@@ -1426,6 +1465,8 @@ begin
         Continue;
 
       AreaData.BoundingBox := pRing^.GetBoundingBox();
+      FCurrentLat := (AreaData.BoundingBox.MinCoord.Lat +
+        AreaData.BoundingBox.MaxCoord.Lat) / 2.0;
       // 10 pixels tolerance around area
       if (not IsVisibleArea(AProjection, AreaData.BoundingBox, 10)) then
         Continue;
@@ -1505,6 +1546,10 @@ begin
       AreaData.BorderStyle := BorderStyle;
       AreaData.TransStart := td[i].TransStart;
       AreaData.TransEnd := td[i].TransEnd;
+      AreaData.AreaIndex := AOrderIndex;
+      AreaData.SubIndex := SubIndex;
+      AreaData.Lat := FCurrentLat;
+      Inc(SubIndex);
 
       FAreaDataList.Append(AreaData);
 
@@ -1536,13 +1581,17 @@ begin
         AreaData.BorderStyle := BorderStyle;
         AreaData.TransStart := TransStart;
         AreaData.TransEnd := TransEnd;
+        AreaData.AreaIndex := AOrderIndex;
+        AreaData.SubIndex := SubIndex;
+        AreaData.Lat := FCurrentLat;
+        Inc(SubIndex);
 
         FAreaDataList.Append(AreaData);
       end;
       Inc(i, 1 + ClipCount);
     end;
 
-    Inc(RingId);
+    //Inc(RingId);
   end;
 end;
 
@@ -1600,17 +1649,18 @@ begin
     FCurItemIndex := i;
 
     if AProjection.GeoBoxIsIn(AData.AreaList[i].GetBoundingBox()) then
-      PrepareArea(AStyleConfig, AProjection, AParameter, AData.AreaList[i]);
+      PrepareArea(AStyleConfig, AProjection, AParameter, AData.AreaList[i], i);
   end;
 
   //FAreaDataList.Sort(@CompareAreaData);
 
-  // POI Areas
+  // POI Areas. Paint after all areas from AreaList
   FCurItemDesc := 'PoiArea';
   for i := 0 to AData.PoiAreaList.Count-1 do
   begin
     FCurItemIndex := i;
-    PrepareArea(AStyleConfig, AProjection, AParameter, AData.PoiAreaList[i]);
+    PrepareArea(AStyleConfig, AProjection, AParameter, AData.PoiAreaList[i],
+      AData.AreaList.Count + i);
   end;
 end;
 
@@ -1810,6 +1860,7 @@ var
   transStart, transEnd: Integer;
 begin
   Result := False;
+  FCurrentLat := AData.Lat;
   PathSymbolStyle := AStyleConfig.GetWayPathSymbolStyle(AData.pBuffer^, AProjection);
 
   if (not Assigned(PathSymbolStyle)) then
@@ -1895,6 +1946,7 @@ var
   j: Integer;
 begin
   Result := False;
+  FCurrentLat := AData.Lat;
 
   PathTextStyle := AStyleConfig.GetWayPathTextStyle(AData.pBuffer^, AProjection);
 
@@ -1963,6 +2015,7 @@ var
   labelData: TPathLabelData;
 begin
   Result := False;
+  FCurrentLat := AAreaData.Lat;
   BorderTextStyle := AStyleConfig.GetAreaBorderTextStyle(AAreaData.pBuffer^, AProjection);
 
   if (not Assigned(borderTextStyle)) then
@@ -2026,6 +2079,7 @@ var
   symbolSpace: TReal;
 begin
   Result := False;
+  FCurrentLat := AAreaData.Lat;
   BorderSymbolStyle := AStyleConfig.GetAreaBorderSymbolStyle(AAreaData.pBuffer^, AProjection);
 
   if (not Assigned(BorderSymbolStyle)) then
@@ -2117,6 +2171,7 @@ begin
                                      AOsmTileLine.Width);
     WayItem.IsStartClosed := False;
     WayItem.IsEndClosed := False;
+    WayItem.SortGroup := 1;
 
     FWayDataList.Append(WayItem);
   end;
@@ -2150,6 +2205,7 @@ begin
                                      AOsmTileLine.Width);
     WayItem.IsStartClosed := False;
     WayItem.IsEndClosed := False;
+    WayItem.SortGroup := 1;
 
     FWayDataList.Append(WayItem);
   end;
@@ -2419,6 +2475,7 @@ begin
                                            coastlineLine.Width);
             wd.IsStartClosed := False;
             wd.IsEndClosed := False;
+            wd.SortGroup := 1;
 
             FWayDataList.Append(wd);
           end;
@@ -2431,6 +2488,9 @@ begin
     areaData.Ref.Invalidate();
     areaData.TransStart := iStart;
     areaData.TransEnd := iEnd;
+    areaData.AreaIndex := -1;
+    areaData.SubIndex := FCurItemIndex;
+    areaData.Clippings := nil;
 
     DrawArea(AProjection, AParameter, areaData);
 
@@ -2811,7 +2871,7 @@ end;
 function TMapPainter.GetProjectedWidth(const AProjection: TProjection;
   AMinPixel, AWidth: TReal): TReal;
 begin
-  Result := AWidth / AProjection.PixelSize;
+  Result := GetProjectedWidth(AProjection, AWidth);
 
   if (Result < AMinPixel) then
     Result := AMinPixel;
@@ -2819,8 +2879,19 @@ end;
 
 function TMapPainter.GetProjectedWidth(const AProjection: TProjection;
   AWidth: TReal): TReal;
+var
+  CosLat: TReal;
 begin
-  Result := AWidth / AProjection.PixelSize;
+  if AProjection.IsWorld then
+  begin
+    // World projection has pixel size at equator, scale by Mercator factor
+    CosLat := Cos(FCurrentLat * Pi / 180.0);
+    if CosLat < 0.01 then
+      CosLat := 0.01;
+    Result := AWidth / (AProjection.PixelSize * CosLat);
+  end
+  else
+    Result := AWidth / AProjection.PixelSize;
 end;
 
 procedure TMapPainter.AfterPreprocessing(const AStyleConfig: TStyleConfig;
@@ -3007,9 +3078,15 @@ begin
     TmpArea := AMapData.AreaList[i];
     if Length(TmpArea.Rings) = 0 then
     begin
-      Sleep(1);
+      beep;
+      Assert(False,'Area with no rings!');
     end;
   end;
+end;
+
+procedure TMapPainter.LogMsg(const AStr: string);
+begin
+  if Assigned(OnLog) then OnLog(AStr);
 end;
 
 function TMapPainter.Draw(AProjection: TProjection;
@@ -3066,6 +3143,123 @@ function TMapPainter.DrawMap(AProjection: TProjection;
   AParameter: TMapParameter; AData: TMapData): Boolean;
 begin
   Result := Draw(AProjection, AParameter, AData, Low(TRenderSteps), High(TRenderSteps));
+end;
+
+procedure TMapPainter.DrawBackgroundGround(const AProjection: TProjection;
+  const AParameter: TMapParameter);
+var
+  landFill: TFillStyle;
+begin
+  if (not AParameter.IsRenderBackground) then
+    Exit;
+  landFill := FStyleConfig.GetLandFillStyle(AProjection);
+  if (not Assigned(landFill)) then
+    landFill := FLandFill;
+  DrawGround(AProjection, AParameter, landFill);
+end;
+
+procedure TMapPainter.BeginObjectPrepare(const AProjection: TProjection;
+  const AParameter: TMapParameter);
+begin
+  InitializeRender(AProjection, AParameter, nil);
+  FIsBusy := False;
+end;
+
+function TMapPainter.PrepareAreaObject(const AProjection: TProjection;
+  const AParameter: TMapParameter; const AArea: TMapArea;
+  AOrderIndex: Integer): Boolean;
+var
+  i: Integer;
+  pAreaData: ^TAreaData;
+begin
+  Result := False;
+  FAreaDataList.Clear();
+  PrepareArea(FStyleConfig, AProjection, AParameter, AArea, AOrderIndex);
+  if (FAreaDataList.Count = 0) then
+    Exit;
+
+  for i := 0 to FAreaDataList.Count - 1 do
+    DrawArea(AProjection, AParameter, FAreaDataList.PItems[i]^);
+
+  // Area fill labels
+  for i := 0 to FAreaDataList.Count - 1 do
+  begin
+    pAreaData := FAreaDataList.PItems[i];
+    if Assigned(pAreaData^.pBuffer) and pAreaData^.pDrawOptions^.IsTextLabelVisible then
+      PrepareAreaLabel(FStyleConfig, AProjection, AParameter, pAreaData^);
+  end;
+
+  // Area border labels
+  for i := 0 to FAreaDataList.Count - 1 do
+  begin
+    pAreaData := FAreaDataList.PItems[i];
+    if Assigned(pAreaData^.pBuffer) and pAreaData^.pDrawOptions^.IsBorderLabelVisible then
+      DrawAreaBorderLabel(FStyleConfig, AProjection, AParameter, pAreaData^);
+  end;
+
+  // Area border symbols
+  for i := 0 to FAreaDataList.Count - 1 do
+  begin
+    pAreaData := FAreaDataList.PItems[i];
+    if Assigned(pAreaData^.pBuffer) then
+      DrawAreaBorderSymbol(FStyleConfig, AProjection, AParameter, pAreaData^);
+  end;
+
+  Result := True;
+end;
+
+function TMapPainter.PrepareWayObject(const AProjection: TProjection;
+  const AParameter: TMapParameter; const AWay: TMapWay): Boolean;
+var
+  ZoomLevel: Byte;
+  IsPathVisible: Boolean;
+  i: Integer;
+  Ref: TObjectFileRef;
+begin
+  Result := False;
+  FWayDataList.Clear();
+  FWayPathDataList.Clear();
+
+  ZoomLevel := Byte(AProjection.Magnification.Level);
+  if (AWay.DrawOptions.ZoomLevel <> ZoomLevel) then
+  begin
+    ResetMapItemDrawOptions(AWay.DrawOptions);
+    AWay.DrawOptions.ZoomLevel := ZoomLevel;
+  end;
+
+  if AWay.DrawOptions.IsStyleVisible then
+  begin
+    Ref := ObjectFileRef(AWay.FileOffset, refWay);
+    IsPathVisible := CalculatePaths(FStyleConfig, AProjection, AParameter,
+      Ref, AWay.FeatureValueBuffer, AWay);
+    if IsPathVisible and AWay.DrawOptions.IsTextLabelVisible then
+      CalculateWayShieldLabels(FStyleConfig, AProjection, AParameter, AWay);
+  end;
+
+  // Draw whatever has been prepared (same as batch pipeline which draws
+  // all accumulated way data regardless of CalculatePaths result)
+  FWayDataList.Sort(@CompareWayData);
+
+  for i := 0 to FWayDataList.Count - 1 do
+    DrawWay(FStyleConfig, AProjection, AParameter, FWayDataList.Items[i]);
+
+  for i := 0 to FWayPathDataList.Count - 1 do
+  begin
+    DrawWayDecoration(FStyleConfig, AProjection, AParameter,
+      FWayPathDataList.Items[i]);
+    if FWayPathDataList.Items[i].pDrawOptions^.IsTextLabelVisible then
+      DrawWayContourLabel(FStyleConfig, AProjection, AParameter,
+        FWayPathDataList.Items[i]);
+  end;
+
+  Result := (FWayDataList.Count > 0) or (FWayPathDataList.Count > 0);
+end;
+
+function TMapPainter.PrepareNodeObject(const AProjection: TProjection;
+  const AParameter: TMapParameter; const ANode: TMapNode): Boolean;
+begin
+  PrepareNode(FStyleConfig, AProjection, AParameter, ANode);
+  Result := True;
 end;
 
 { TAreaDataList }

@@ -124,6 +124,7 @@ begin
         if Assigned(TmpWay) then
         begin
           TmpWay.FileOffset := LineNo;
+          TmpWay.UpdateBoundingBox();
           FManager.MapData.WayList.Add(TmpWay);
           TmpWay := nil;
         end;
@@ -137,7 +138,10 @@ begin
         begin
           TmpArea.FileOffset := LineNo;
           if Length(TmpArea.Rings[0].Nodes) > 2 then
-            FManager.MapData.AreaList.Add(TmpArea)
+          begin
+            TmpArea.UpdateBoundingBox();
+            FManager.MapData.AreaList.Add(TmpArea);
+          end
           else
             TmpArea.Free();
           TmpArea := nil;

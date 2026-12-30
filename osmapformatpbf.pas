@@ -24,7 +24,7 @@ unit OsMapFormatPbf;
   {//$define DEBUG_AREAS}
   {//$define DEBUG_NODES}
   {//$define DEBUG_WAYS}
-  {$define DEBUG_RELATIONS}
+  {//$define DEBUG_RELATIONS}
 {$endif}
 
 interface
@@ -716,7 +716,7 @@ function TPbfFileImporter.ResolveWayAreaType(const ATagSlice: TPbfTagSlice; AIsC
   out AWayType, AAreaType: TTypeInfo): Boolean;
 var
   sAreaTag, sTypeName, sKey, sVal: string;
-  IsArea: Boolean;
+  IsArea, IsIgnore: Boolean;
   i, p: Integer;
 begin
   AWayType := nil;
@@ -727,6 +727,7 @@ begin
   sTypeName := '';
   sAreaTag := '';
   IsArea := False;
+  IsIgnore := False;
 
   if not TagSliceIsEmpty(ATagSlice) then
   for i := 0 to ATagSlice.Count - 1 do
@@ -752,7 +753,8 @@ begin
         sTypeName := 'highway_secondary'
       else
       if (sVal = 'tertiary')
-      or (sVal = 'tertiary_link') then
+      or (sVal = 'tertiary_link')
+      or (sVal = 'unclassified') then
         sTypeName := 'highway_secondary'
       else
       if (sVal = 'residential')
@@ -776,7 +778,16 @@ begin
         sTypeName := 'railway_tram'
       else
       if (sVal = 'pedestrian') and AIsClosed then
-        sTypeName := 'landuse_walking'
+      begin
+        sTypeName := 'landuse_walking';
+        IsArea := True;
+      end
+      else
+      if (sVal = 'raceway') and AIsClosed then
+      begin
+        sTypeName := 'landuse_sport';
+        IsArea := True;
+      end
       else
         sTypeName := 'highway_other';
     end
@@ -804,43 +815,26 @@ begin
     else
     if sKey = 'natural' then
     begin
-      if (sVal = 'water') or (sVal = 'wetland') then
-      begin
-        sTypeName := 'water';
-        IsArea := True;
-      end
-      else if (sVal = 'wood') or (sVal = 'scrub') or (sVal = 'heath') then
-      begin
-        sTypeName := 'forest';
-        IsArea := True;
-      end
-      else if (sVal = 'grassland') or (sVal = 'meadow') then
-      begin
-        sTypeName := 'grass';
-        IsArea := True;
-      end
-      else if sVal = 'beach' then
-      begin
-        sTypeName := 'farmland';
-        IsArea := True;
-      end
-      else if sVal = 'coastline' then
-      begin
-        sTypeName := 'coastline';
-        IsArea := False;
-      end
+      if (sVal = 'water') or (sVal = 'wetland') then sTypeName := 'water'
+      else if (sVal = 'wood') or (sVal = 'scrub') or (sVal = 'heath') then sTypeName := 'forest'
+      else if (sVal = 'grassland') or (sVal = 'meadow') then sTypeName := 'grass'
+      else if sVal = 'beach' then sTypeName := 'farmland'
+      else if sVal = 'coastline' then sTypeName := 'coastline'
+      else if sVal = 'tree_row' then Exit // ignore
       else
         sTypeName := 'natural';
+      IsArea := AIsClosed;
     end
     else
     if sKey = 'landuse' then
     begin
       if (sVal = 'forest') or (sVal = 'orchard') then sTypeName := 'forest'
-      else if (sVal = 'residential') then sTypeName := 'landuse_residential'
-      else if (sVal = 'industrial') or (sVal = 'construction') then sTypeName := 'landuse_industrial'
-      else if (sVal = 'commercial') or (sVal = 'retail') then sTypeName := 'landuse_social'
       else if (sVal = 'grass') or (sVal = 'meadow') then sTypeName := 'grass'
       else if (sVal = 'farmland') or (sVal = 'farmyard') then sTypeName := 'farmland'
+      else if (sVal = 'residential') then sTypeName := 'landuse_residential'
+      else if (sVal = 'industrial') or (sVal = 'construction') then sTypeName := 'landuse_industrial'
+      else if (sVal = 'commercial') or (sVal = 'retail') then sTypeName := 'landuse_commercial'
+      else if (sVal = 'education') then sTypeName := 'landuse_social'
       else if (sVal = 'cemetery') then sTypeName := 'cemetery'
       else if (sVal = 'garages') then sTypeName := 'landuse_parking'
       else sTypeName := 'landuse_other';
@@ -894,19 +888,23 @@ begin
       else
         sTypeName := 'boundary';
       IsArea := AIsClosed;
-      Exit; // ignore boundaries
+      IsIgnore := True; // ignore boundaries
     end
     else
     if sKey = 'place' then
     begin
-      // place areas are rare as ways; skip
+      // named places (square)
+      IsIgnore := True; // ignore
     end
     else
     if (sKey = 'barrier')
     or (sKey = 'power')
-    or (sKey = 'building:part') then
+    or (sKey = 'indoor')
+    or (sKey = 'building:part')
+    or (sKey = 'area:highway')
+    then
     begin
-      Exit; // ignore
+      IsIgnore := True; // ignore
     end
     else
     if sKey = 'type' then
@@ -919,12 +917,14 @@ begin
     begin
       if sVal = 'bridge' then // can be area
       begin
+        IsArea := AIsClosed;
         if AIsClosed then
           sTypeName := 'landuse_other'
         else
-          Exit; // ignore
+          IsIgnore := True; // ignore
       end;
       if sVal = 'pipeline' then Exit; // ignore
+      if sVal = 'embankment' then Exit; // ignore
     end
     else
     if sKey = 'area' then
@@ -942,17 +942,16 @@ begin
   if IsArea then
   begin
     AAreaType := FManager.MapTypeConfig.GetTypeInfo(sTypeName);
-    if (AAreaType = nil) then
+    if (AAreaType = nil) and (not IsIgnore) then
     begin
       AAreaType := FManager.MapTypeConfig.GetTypeInfo('landuse_other');
-      if (AAreaType = nil) or AAreaType.IsIgnore then
-        AAreaType := nil;
     end;
   end
   else
   begin
     AWayType := FManager.MapTypeConfig.GetTypeInfo(sTypeName);
-    if (AWayType = nil) or AWayType.IsIgnore then
+    // undefined way (for debug)
+    if (AWayType = nil) and (not IsIgnore) then
     begin
       AWayType := FManager.MapTypeConfig.GetTypeInfo('highway_other');
     end;
@@ -1217,6 +1216,7 @@ begin
 
       if Length(MapArea.Rings[0].Nodes) >= 3 then
       begin
+        MapArea.UpdateBoundingBox();
         FManager.MapData.AreaList.Add(MapArea);
         {$ifdef DEBUG_AREAS}
         s := '';
@@ -1249,7 +1249,10 @@ begin
         AppendGeoPointToArray(MapWay.Nodes, FNodes[FWayRefNodeIdxPool[refFirst + j]].Coord);
 
       if Length(MapWay.Nodes) >= 2 then
-        FManager.MapData.WayList.Add(MapWay)
+      begin
+        MapWay.UpdateBoundingBox();
+        FManager.MapData.WayList.Add(MapWay);
+      end
       else
         MapWay.Free;
     end;
@@ -1514,6 +1517,7 @@ begin
         FWays[SegWayIndex[i]].UsedByRelation := True;
     end;
 
+    MapArea.UpdateBoundingBox();
     FManager.MapData.AreaList.Add(MapArea);
   end;
 end;
@@ -1567,6 +1571,7 @@ begin
       Continue;
 
     MapNode := TMapNode.Create();
+    MapNode.FileOffset := PbfNode.Id;
     MapNode.SetType(NodeType);
     MapNode.FeatureValueBuffer.SetType(NodeType);
     MapNode.Coord := Coord;

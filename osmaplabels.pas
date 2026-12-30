@@ -254,6 +254,7 @@ type
     FElements: TTextLabelElementList;
   public
     Priority: Integer;     // -1 = not visible
+    BasePriority: Integer; // initial priority, restored before every layout pass
 
     constructor Create();
     destructor Destroy; override;
@@ -272,6 +273,7 @@ type
     Text: string;
     {$endif}
     Priority: Integer;      // -1 = not visible
+    BasePriority: Integer;  // initial priority, restored before every layout pass
     Glyphs: TMapGlyphArray;
     Path: TVertex2DArray;
     Style: TPathTextStyle;
@@ -361,6 +363,11 @@ type
 
     procedure Layout(AProjection: TProjection; AParameter: TMapParameter);
 
+    { Layout externally owned label lists (lists are sorted in place, objects
+      are not freed). Priorities are restored from BasePriority before layout. }
+    procedure LayoutLists(AProjection: TProjection; AParameter: TMapParameter;
+      ATextLabels: TTextLabelList; AContourLabels: TContourLabelList);
+
     { APainter - TMapPainter }
     //procedure DrawLabels(AProjection: TProjection; AParameter: TMapParameter);
 
@@ -369,9 +376,22 @@ type
       const ADataList: TLabelDataList;
       AObjectWidth: TReal = 10.0);
 
+    { Build text label without adding it to the internal list.
+      Caller takes ownership of the result. }
+    function BuildTextLabel(AProjection: TProjection; AParameter: TMapParameter;
+      const APoint: TVertex2D;
+      const ADataList: TLabelDataList;
+      AObjectWidth: TReal = 10.0): TTextLabel;
+
     procedure RegisterContourLabel(AProjection: TProjection; AParameter: TMapParameter;
       const ALabelData: TPathLabelData;
       const ALabelPath: TLabelPath);
+
+    { Build contour labels and append them to AList (takes ownership). }
+    procedure BuildContourLabels(AProjection: TProjection; AParameter: TMapParameter;
+      const ALabelData: TPathLabelData;
+      const ALabelPath: TLabelPath;
+      AList: TContourLabelList);
 
     property VisibleViewport: TDoubleRectangle read FVisibleViewport;
     property TextLabels: TTextLabelList read FTextLabelList;
@@ -849,6 +869,13 @@ end;
 
 procedure TLabelLayouter.Layout(AProjection: TProjection;
   AParameter: TMapParameter);
+begin
+  LayoutLists(AProjection, AParameter, FTextLabelList, FContourLabelList);
+end;
+
+procedure TLabelLayouter.LayoutLists(AProjection: TProjection;
+  AParameter: TMapParameter;
+  ATextLabels: TTextLabelList; AContourLabels: TContourLabelList);
 var
   iconPadding, labelPadding, shieldLabelPadding: TReal;
   contourLabelPadding, overlayLabelPadding: TReal;
@@ -882,10 +909,16 @@ begin
   contourLabelPadding := AProjection.MillimetersToPixels(AParameter.ContourLabelPadding);
   overlayLabelPadding := AProjection.MillimetersToPixels(AParameter.OverlayLabelPadding);
 
+  // restore initial priorities (lists may be reused between layout passes)
+  for i := 0 to ATextLabels.Count - 1 do
+    ATextLabels[i].Priority := ATextLabels[i].BasePriority;
+  for i := 0 to AContourLabels.Count - 1 do
+    AContourLabels[i].Priority := AContourLabels[i].BasePriority;
+
   // sort labels by priority and position (to be deterministic)
   {$ifdef FPC}
-  FTextLabelList.Sort(@LabelInstanceSorter);
-  FContourLabelList.Sort(@ContourLabelSorter);
+  ATextLabels.Sort(@LabelInstanceSorter);
+  AContourLabels.Sort(@ContourLabelSorter);
   {$else}
   {$endif}
 
@@ -899,15 +932,15 @@ begin
 
   iLabel := 0;
   iContour := 0;
-  while (iLabel < FTextLabelList.Count) or (iContour < FContourLabelList.Count) do
+  while (iLabel < ATextLabels.Count) or (iContour < AContourLabels.Count) do
   begin
-    if (iLabel < FTextLabelList.Count) then
-      currentLabel := FTextLabelList[iLabel]
+    if (iLabel < ATextLabels.Count) then
+      currentLabel := ATextLabels[iLabel]
     else
       currentLabel := nil;
 
-    if (iContour < FContourLabelList.Count) then
-      currentContourLabel := FContourLabelList[iContour]
+    if (iContour < AContourLabels.Count) then
+      currentContourLabel := AContourLabels[iContour]
     else
       currentContourLabel := nil;
 
@@ -1137,9 +1170,9 @@ begin
 end;
 *)
 
-procedure TLabelLayouter.RegisterLabel(AProjection: TProjection;
+function TLabelLayouter.BuildTextLabel(AProjection: TProjection;
   AParameter: TMapParameter; const APoint: TVertex2D;
-  const ADataList: TLabelDataList; AObjectWidth: TReal);
+  const ADataList: TLabelDataList; AObjectWidth: TReal): TTextLabel;
 var
   TextLabel: TTextLabel;
   offset: TReal;
@@ -1200,13 +1233,22 @@ begin
     end;
     TextLabel.Elements.Add(element);
   end;
+  TextLabel.BasePriority := TextLabel.Priority;
 
-  FTextLabelList.Add(TextLabel);
+  Result := TextLabel;
 end;
 
-procedure TLabelLayouter.RegisterContourLabel(AProjection: TProjection;
+procedure TLabelLayouter.RegisterLabel(AProjection: TProjection;
+  AParameter: TMapParameter; const APoint: TVertex2D;
+  const ADataList: TLabelDataList; AObjectWidth: TReal);
+begin
+  FTextLabelList.Add(BuildTextLabel(AProjection, AParameter, APoint,
+    ADataList, AObjectWidth));
+end;
+
+procedure TLabelLayouter.BuildContourLabels(AProjection: TProjection;
   AParameter: TMapParameter; const ALabelData: TPathLabelData;
-  const ALabelPath: TLabelPath);
+  const ALabelPath: TLabelPath; AList: TContourLabelList);
 var
   TmpLabel: TMapLabel;
   textBaselineOffset, PathLength, offset, initialAngle: TReal;
@@ -1257,6 +1299,7 @@ begin
 
     ContLabel := TContourLabel.Create();
     ContLabel.Priority := ALabelData.Priority;
+    ContLabel.BasePriority := ALabelData.Priority;
     ContLabel.Style := ALabelData.Style;
 
     {$ifdef DEBUG_LABEL_TEXT}
@@ -1358,7 +1401,7 @@ begin
       if GlyphIndex <> -1 then // is some glyph visible?
       begin
         SetLength(ContLabel.Glyphs, GlyphIndex+1);
-        FContourLabelList.Add(ContLabel);
+        AList.Add(ContLabel);
       end
       else
         ContLabel.Free();
@@ -1390,7 +1433,7 @@ begin
         i := i + iDelta;
       end;
 
-      FContourLabelList.Add(ContLabel);
+      AList.Add(ContLabel);
     end
     else
       ContLabel.Free();
@@ -1400,6 +1443,14 @@ begin
   end;
 end;
 
+procedure TLabelLayouter.RegisterContourLabel(AProjection: TProjection;
+  AParameter: TMapParameter; const ALabelData: TPathLabelData;
+  const ALabelPath: TLabelPath);
+begin
+  BuildContourLabels(AProjection, AParameter, ALabelData, ALabelPath,
+    FContourLabelList);
+end;
+
 { TTextLabel }
 
 constructor TTextLabel.Create();
@@ -1407,6 +1458,7 @@ begin
   inherited;
   FElements.Clear();
   Priority := 0;
+  BasePriority := 0;
 end;
 
 destructor TTextLabel.Destroy;

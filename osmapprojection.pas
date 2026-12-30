@@ -76,6 +76,7 @@ type
     FDpi: TReal;           // Screen DPI
     FWidth: Integer;        // Width of image
     FHeight: Integer;       // Height of image
+    FIsWorld: Boolean;      // Projection covers whole world (one pixel of level world)
 
     LonMin: TReal;         // Longitude of the upper left corner of the image
     LatMin: TReal;         // Latitude of the upper left corner of the image
@@ -142,6 +143,8 @@ type
     property Width: Integer read FWidth;
     { height of the screen, in pixels }
     property Height: Integer read FHeight;
+    { True if projection covers whole world (level world pixels) }
+    property IsWorld: Boolean read FIsWorld write FIsWorld;
     { Size of a pixel in meter }
     property PixelSize: TReal read FPixelSize;
     { Number of on screen pixel for one meter on the ground }
@@ -279,7 +282,13 @@ type
     property IsLinearInterpolationEnabled: Boolean read FIsLinearInterpolationEnabled write FIsLinearInterpolationEnabled;
   end;
 
-
+  { World pixel size (width and height) for given magnification level and DPI.
+    One world pixel at level 0 is one 256px tile pixel. }
+  function SceneWorldSize(ALevel: TMagnificationLevel; ADpi: TReal): Integer;
+  { Setup projection to cover whole world at given level.
+    GeoToPixel returns world pixels: X in [0..WorldSize], Y in [0..WorldSize]. }
+  function SetupWorldProjection(AProjection: TProjection;
+    ALevel: TMagnificationLevel; ADpi: TReal): Boolean;
 
 implementation
 
@@ -333,6 +342,7 @@ begin
   FDpi := 0.0;
   FWidth := 0;
   FHeight := 0;
+  FIsWorld := False;
   LonMin := 0.0;
   LonMax := 0.0;
   LatMin := 0.0;
@@ -376,6 +386,30 @@ procedure TProjection.FillDimensions(var AValue: TGeoBox);
 begin
   AValue.MinCoord.Init(LatMin, LonMin);
   AValue.MaxCoord.Init(LatMax, LonMax);
+end;
+
+function SceneWorldSize(ALevel: TMagnificationLevel; ADpi: TReal): Integer;
+begin
+  Result := Round(256.0 * Power(2.0, ALevel) * (ADpi / TileDPI));
+end;
+
+function SetupWorldProjection(AProjection: TProjection;
+  ALevel: TMagnificationLevel; ADpi: TReal): Boolean;
+var
+  WorldSize: Integer;
+begin
+  Result := False;
+  if not (AProjection is TMercatorProjection) then
+    Exit;
+  if ALevel > 22 then
+    Exit;
+  WorldSize := SceneWorldSize(ALevel, ADpi);
+  if WorldSize <= 0 then
+    Exit;
+  Result := TMercatorProjection(AProjection).Setup(GeoCoord(0.0, 0.0), 0.0,
+    Magnification(ALevel), ADpi, WorldSize, WorldSize);
+  if Result then
+    AProjection.IsWorld := True;
 end;
 
 function TProjection.MillimetersToPixels(AValue: TReal): TReal;
@@ -512,6 +546,7 @@ begin
     Exit;
 
   FIsValid := True;
+  FIsWorld := False;
 
   // Make a copy of the context information
   FLon := ACoord.Lon;

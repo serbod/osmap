@@ -8,14 +8,16 @@ Based on libosmscout - https://github.com/Framstag/libosmscout
 # features
 
 * read geospatial data from .mp files
+* read geospatial data from .osm.pbf files
 * use style.ini to change visible objects style
 * AggPas painter by default (for Lazarus or Delphi VCL)
 * Canvas painter for Delphi FMX
+* BGRA painter for Lazarus
+* OpenGL+BGRA painter for Lazarus
 
 # experimental features
 
 * OpenStreetMap-compatible tile server
-* BGRA painter (for Lazarus)
 * geocoder (search location of city/street/building by names)
 * routing
 * libosmscout database files 
@@ -24,6 +26,7 @@ Based on libosmscout - https://github.com/Framstag/libosmscout
 
 * AggPasMod - https://github.com/CWBudde/AggPasMod
 * BGRABitmap (optional for Lazarus) - https://github.com/bgrabitmap 
+* LazOpenGLContext (for Lazarus)
 * LNet (for tile server) - https://github.com/almindor/lnet
 
 * OSM Maps (.mp) - https://garmin.gis-lab.info

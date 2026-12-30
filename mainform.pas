@@ -338,7 +338,7 @@ var
   TmpArea: TMapArea;
   TmpWay: TMapWay;
   s, ss: string;
-  pDrawOptions: Pointer;
+  //pDrawOptions: Pointer;
 begin
   FSl.Clear();
   mpt.Init(ALat, ALon);
@@ -346,10 +346,10 @@ begin
   for i := 0 to FMapManager.MapData.AreaList.Count-1 do
   begin
     TmpArea := FMapManager.MapData.AreaList.Items[i];
-    if TmpArea.Rings[0].IsPointInside(mpt) then
+    if TmpArea.GetBoundingBox().IsIncludes(mpt) then
     begin
       s := '';
-      pDrawOptions := Addr(TmpArea.Rings[0].DrawOptions);
+      //pDrawOptions := Addr(TmpArea.Rings[0].DrawOptions);
 
       {for ii := 0 to FMapManager.MapPainter.AreaDataList.Count-1 do
       begin
@@ -372,7 +372,7 @@ begin
       {$ifdef DEBUG}
       Fsl.Add(TmpArea.DebugStr);
       for ii := 0 to Length(TmpArea.Rings)-1 do
-      Fsl.Add('Ring[' + IntToStr(ii) + '] ' + TmpArea.Rings[0].DebugStr);
+        Fsl.Add(Format('Ring[%d] Ring=%d  %s', [ii, TmpArea.Rings[ii].Ring, TmpArea.Rings[ii].DebugStr]));
       {$endif}
       Fsl.Add('');
     end;

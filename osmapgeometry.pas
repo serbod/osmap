@@ -1449,7 +1449,9 @@ end;
 
 procedure TGeoBox.Assign(const AOther: TGeoBox);
 begin
-  SetValue(AOther.MinCoord, AOther.MaxCoord);
+  MinCoord := AOther.MinCoord;
+  MaxCoord := AOther.MaxCoord;
+  Valid := AOther.Valid;
 end;
 
 procedure TGeoBox.InitForPoints(const ANodes: TGeoPointArray;
@@ -1537,17 +1539,17 @@ begin
 
   if AOpenInterval then
   begin
-    Result := (AOther.MaxCoord.Lon <  MinCoord.Lon)
-          and (AOther.MinCoord.Lon >= MaxCoord.Lon)
-          and (AOther.MaxCoord.Lat <  MinCoord.Lat)
-          and (AOther.MinCoord.Lat >= MaxCoord.Lat);
+    Result := not ((AOther.MaxCoord.Lon <= MinCoord.Lon)
+                or (AOther.MinCoord.Lon >= MaxCoord.Lon)
+                or (AOther.MaxCoord.Lat <= MinCoord.Lat)
+                or (AOther.MinCoord.Lat >= MaxCoord.Lat));
   end
   else
   begin
-    Result := (AOther.MaxCoord.Lon <  MinCoord.Lon)
-          and (AOther.MinCoord.Lon >  MaxCoord.Lon)
-          and (AOther.MaxCoord.Lat <  MinCoord.Lat)
-          and (AOther.MinCoord.Lat >  MaxCoord.Lat);
+    Result := not ((AOther.MaxCoord.Lon <  MinCoord.Lon)
+                or (AOther.MinCoord.Lon >  MaxCoord.Lon)
+                or (AOther.MaxCoord.Lat <  MinCoord.Lat)
+                or (AOther.MinCoord.Lat >  MaxCoord.Lat));
   end;
 end;
 

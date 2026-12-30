@@ -125,6 +125,8 @@ type
     procedure AfterConstruction; override;
 
     procedure ResetToDefaults();
+    { Copy parameters (except breaker) for use by background worker }
+    procedure AssignParams(const AOther: TMapParameter);
 
     // Name of the font to use
     property FontName: string read FFontName write FFontName;
@@ -291,6 +293,70 @@ begin
   FWarnCoordCountLimit := 0;          // Limit for coords/type. If limit is reached a warning is created
 
   FShowAltLanguage := False;          // if true, display alternative language (needs support by style sheet and import)
+end;
+
+procedure TMapParameter.AssignParams(const AOther: TMapParameter);
+var
+  i: Integer;
+begin
+  if not Assigned(AOther) then
+    Exit;
+  FFontName := AOther.FFontName;
+  FFontSize := AOther.FFontSize;
+  FFontSizeMax := AOther.FFontSizeMax;
+
+  SetLength(FIconPaths, Length(AOther.FIconPaths));
+  for i := 0 to High(FIconPaths) do
+    FIconPaths[i] := AOther.FIconPaths[i];
+  SetLength(FPatternPaths, Length(AOther.FPatternPaths));
+  for i := 0 to High(FPatternPaths) do
+    FPatternPaths[i] := AOther.FPatternPaths[i];
+
+  FLineMinWidthPixel := AOther.FLineMinWidthPixel;
+  FAreaMinDimensionMM := AOther.FAreaMinDimensionMM;
+  FOptimizeWayNodes := AOther.FOptimizeWayNodes;
+  FOptimizeAreaNodes := AOther.FOptimizeAreaNodes;
+  FOptimizeErrorToleranceMm := AOther.FOptimizeErrorToleranceMm;
+  FDrawFadings := AOther.FDrawFadings;
+  FDrawWaysWithFixedWidth := AOther.FDrawWaysWithFixedWidth;
+  FDrawWaysBorder := AOther.FDrawWaysBorder;
+
+  FLabelLineMinCharCount := AOther.FLabelLineMinCharCount;
+  FLabelLineMaxCharCount := AOther.FLabelLineMaxCharCount;
+  FLabelLineFitToArea := AOther.FLabelLineFitToArea;
+  FLabelLineFitToWidth := AOther.FLabelLineFitToWidth;
+  FLabelIncludesAddress := AOther.FLabelIncludesAddress;
+
+  FLabelPadding := AOther.FLabelPadding;
+  FPlateLabelPadding := AOther.FPlateLabelPadding;
+  FOverlayLabelPadding := AOther.FOverlayLabelPadding;
+
+  FIconMode := AOther.FIconMode;
+  FIconSize := AOther.FIconSize;
+  FIconPixelSize := AOther.FIconPixelSize;
+  FIconPadding := AOther.FIconPadding;
+
+  FPatternMode := AOther.FPatternMode;
+  FPatternSize := AOther.FPatternSize;
+  FDropNotVisiblePointLabels := AOther.FDropNotVisiblePointLabels;
+
+  FContourLabelOffset := AOther.FContourLabelOffset;
+  FContourLabelSpace := AOther.FContourLabelSpace;
+  FContourLabelPadding := AOther.FContourLabelPadding;
+
+  FRenderBackground := AOther.FRenderBackground;
+  FRenderSeaLand := AOther.FRenderSeaLand;
+  FRenderUnknowns := AOther.FRenderUnknowns;
+
+  FDebugData := AOther.FDebugData;
+  FDebugPerformance := AOther.FDebugPerformance;
+
+  FWarnObjectCountLimit := AOther.FWarnObjectCountLimit;
+  FWarnCoordCountLimit := AOther.FWarnCoordCountLimit;
+
+  FShowAltLanguage := AOther.FShowAltLanguage;
+
+  FBreaker := nil;
 end;
 
 end.

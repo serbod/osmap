@@ -194,11 +194,19 @@ type
 
   { Representation of an (complex/multipolygon) area }
   TMapArea = class(TMapObject)
+  private
+    { Cached geographic bounding box of all outer rings.
+      Invalidated when rings/nodes are changed. }
+    FBBox: TGeoBox;
   public
     Rings: array of TMapAreaRing;
 
     procedure AfterConstruction(); override;
     procedure Init();
+
+    { Recalculate cached bounding box from outer rings }
+    procedure UpdateBoundingBox();
+    procedure InvalidateBoundingBox();
 
     function GetObjectFileRef(): TObjectFileRef; override;
     function GetType(): TTypeInfo; override;
@@ -287,6 +295,9 @@ type
     function GetCoord(AIndex: Integer): TGeoPoint;
 
     function GetBoundingBox(): TGeoBox;
+    { Recalculate cached bounding box from Nodes. Call after changing Nodes. }
+    procedure UpdateBoundingBox();
+    procedure InvalidateBoundingBox();
     { Returns true if the bounding box of the object intersects the given
       bounding box }
     function Intersects(const ABoundingBox: TGeoBox): Boolean; override;
@@ -610,7 +621,8 @@ begin
     MaxCoord.AssignMax(Nodes[i]);
   end;
 
-  ABoundingBox.SetValue(MinCoord, MaxCoord);
+  BBox.SetValue(MinCoord, MaxCoord);
+  ABoundingBox.Assign(BBox);
 end;
 
 function TMapAreaRing.GetBoundingBox(): TGeoBox;
@@ -649,8 +661,26 @@ procedure TMapArea.Init();
 begin
   FileOffset := 0;
   NextFileOffset := 0;
+  FBBox.Invalidate();
   SetLength(Rings, 1);
   Rings[0].Init();
+end;
+
+procedure TMapArea.InvalidateBoundingBox();
+begin
+  FBBox.Invalidate();
+end;
+
+procedure TMapArea.UpdateBoundingBox();
+var
+  i: Integer;
+begin
+  FBBox.Invalidate();
+  for i := 0 to Length(Rings)-1 do
+  begin
+    if Rings[i].IsOuterRing() and (Length(Rings[i].Nodes) > 2) then
+      FBBox.Include(Rings[i].GetBoundingBox());
+  end;
 end;
 
 function TMapArea.GetObjectFileRef(): TObjectFileRef;
@@ -718,18 +748,11 @@ begin
 end;
 
 function TMapArea.GetBoundingBox(): TGeoBox;
-var
-  i: Integer;
 begin
-  Result.Invalidate();
   Assert(Length(Rings) > 0);
-  for i := 0 to Length(Rings)-1 do
-  begin
-    if Rings[i].IsOuterRing() and (Length(Rings[i].Nodes) > 2) then
-    begin
-      Result.Include(Rings[i].GetBoundingBox());
-    end;
-  end;
+  if not FBBox.Valid then
+    UpdateBoundingBox();
+  Result.Assign(FBBox);
 end;
 
 function TMapArea.Intersects(const ABoundingBox: TGeoBox): Boolean;
@@ -802,6 +825,7 @@ begin
     AScanner.ReadMapPoints(pRing^.Nodes, pRing^.Segments, pRing^.BBox, IsReadIds);
   end;
   NextFileOffset := AScanner.Stream.Position;
+  UpdateBoundingBox();
 end;
 
 procedure TMapArea.Read(const ATypeConfig: TTypeConfig; AScanner: TFileScanner);
@@ -984,7 +1008,20 @@ function TMapWay.GetBoundingBox(): TGeoBox;
 begin
   if (not FBBox.Valid) and (Length(Nodes) <> 0) then
     FBBox.InitForPoints(Nodes);
-  Result.Assign(FBBox)
+  Result.Assign(FBBox);
+end;
+
+procedure TMapWay.InvalidateBoundingBox();
+begin
+  FBBox.Invalidate();
+end;
+
+procedure TMapWay.UpdateBoundingBox();
+begin
+  if Length(Nodes) <> 0 then
+    FBBox.InitForPoints(Nodes)
+  else
+    FBBox.Invalidate();
 end;
 
 function TMapWay.Intersects(const ABoundingBox: TGeoBox): Boolean;
@@ -1062,6 +1099,8 @@ begin
   end;
 
   AScanner.ReadMapPoints(Nodes, Segments, FBBox, IsUseIds);
+  if not FBBox.Valid then
+    UpdateBoundingBox();
 
   NextFileOffset := AScanner.Stream.Position;
 end;

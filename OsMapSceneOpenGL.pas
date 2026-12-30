@@ -1407,7 +1407,7 @@ begin
 
   try
     FBitmap.FontName := AFontName;
-    FBitmap.FontHeight := FontH;
+    FBitmap.FontFullHeight := FontH;
     FBitmap.FontAntialias := True;
     Sz := FBitmap.TextSize(AText);
     W := Max(1, Sz.cx);
@@ -1416,7 +1416,7 @@ begin
     FBitmap.SetSize(W, H);
     FBitmap.Fill(TBGRAPixel.New(0, 0, 0, 0));
     FBitmap.FontName := AFontName;
-    FBitmap.FontHeight := FontH;
+    FBitmap.FontFullHeight := FontH;
     FBitmap.FontAntialias := True;
     FBitmap.TextOut(0, 0, AText, TBGRAPixel.New(255, 255, 255, 255),
       taLeftJustify);
