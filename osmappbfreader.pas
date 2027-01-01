@@ -112,6 +112,8 @@ function PbfReadSVarint(const ABuf: PByte; ABufSize: Integer; var APos: Integer;
 
 implementation
 
+uses OsMapProfile;
+
 const
   // protobuf wire types
   PBF_WIRE_VARINT = 0;
@@ -1325,10 +1327,18 @@ var
   u: UInt64;
   i64: Int64;
 begin
+  {$ifdef PROFILE_LOAD_PBF}
+  ProfEnter(pnParsePrimitiveBlock);
+  {$endif}
   InitPrimitiveBlock(Result);
   BufSize := Length(AData);
   if BufSize = 0 then
+  begin
+    {$ifdef PROFILE_LOAD_PBF}
+    ProfLeave(pnParsePrimitiveBlock);
+    {$endif}
     Exit;
+  end;
   pBuf := @AData[0];
   iPos := 0;
   while iPos < BufSize do
@@ -1387,6 +1397,9 @@ begin
       PbfSkipField(pBuf, BufSize, iPos, WireType);
     end;
   end;
+  {$ifdef PROFILE_LOAD_PBF}
+  ProfLeave(pnParsePrimitiveBlock);
+  {$endif}
 end;
 
 end.

@@ -721,7 +721,7 @@ type
 
 implementation
 
-uses Math, OsMapUtils;
+uses Math, OsMapUtils, OsMapProfile;
 
 const
   RenderStepsNames:  array[TRenderSteps] of string = (
@@ -1023,6 +1023,9 @@ var
   IconStyle: TIconStyle;
   x, y: TReal;
 begin
+  {$ifdef PROFILE_BUILD_SCENE}
+  ProfEnter(pnPrepareNode);
+  {$endif}
   IconStyle := AStyleConfig.GetNodeIconStyle(ANode.FeatureValueBuffer, AProjection);
 
   FTextStyles.Clear();
@@ -1036,6 +1039,9 @@ begin
                     IconStyle,
                     FTextStyles,
                     x, y);
+  {$ifdef PROFILE_BUILD_SCENE}
+  ProfLeave(pnPrepareNode);
+  {$endif}
 end;
 
 procedure TMapPainter.PrepareNodes(const AStyleConfig: TStyleConfig;
@@ -1103,11 +1109,19 @@ var
   WayPathData: TWayPathData;
   LanesSpace, LaneOffset: TReal;
 begin
+  {$ifdef PROFILE_BUILD_SCENE}
+  ProfEnter(pnCalculatePaths);
+  {$endif}
   Result := False;
   FCurrentLat := (AWay.GetBoundingBox().MinCoord.Lat +
     AWay.GetBoundingBox().MaxCoord.Lat) / 2.0;
   if (not IsVisibleWay(AProjection, AWay.GetBoundingBox(), 10)) then
+  begin
+    {$ifdef PROFILE_BUILD_SCENE}
+    ProfLeave(pnCalculatePaths);
+    {$endif}
     Exit;
+  end;
 
   FLineStyles.Clear();
   AStyleConfig.GetWayLineStyles(ABuffer, AProjection, FLineStyles);
@@ -1115,6 +1129,9 @@ begin
   if (FLineStyles.Count = 0) then
   begin
     AWay.DrawOptions.IsStyleVisible := False;
+    {$ifdef PROFILE_BUILD_SCENE}
+    ProfLeave(pnCalculatePaths);
+    {$endif}
     Exit;
   end;
 
@@ -1149,7 +1166,12 @@ begin
       Continue;
 
     if (not IsVisibleWay(AProjection, AWay.GetBoundingBox(), LineWidth / 2)) then
+    begin
+      {$ifdef PROFILE_BUILD_SCENE}
+      ProfLeave(pnCalculatePaths);
+      {$endif}
       Exit;
+    end;
 
     case LineStyle.OffsetRel of
       lorBase:         LineOffset := 0.0;
@@ -1162,6 +1184,9 @@ begin
         then
         begin
           AWay.DrawOptions.IsStyleVisible := False;
+          {$ifdef PROFILE_BUILD_SCENE}
+          ProfLeave(pnCalculatePaths);
+          {$endif}
           Exit;
         end;
       end;
@@ -1187,7 +1212,12 @@ begin
         if not FTransBuffer.TransformWay(AProjection, AParameter.OptimizeWayNodes,
           AWay.Nodes, TransStart, TransEnd, FErrorTolerancePixel)
         then
+        begin
+          {$ifdef PROFILE_BUILD_SCENE}
+          ProfLeave(pnCalculatePaths);
+          {$endif}
           Exit;
+        end;
       end
       else
       begin
@@ -1213,7 +1243,12 @@ begin
                                  TransStart, TransEnd,
                                  FErrorTolerancePixel)
         then
+        begin
+          {$ifdef PROFILE_BUILD_SCENE}
+          ProfLeave(pnCalculatePaths);
+          {$endif}
           Exit;
+        end;
       end;
 
       WayPathData.Ref := ARef;
@@ -1265,6 +1300,9 @@ begin
       if (btLanes < 2) then
       begin
         AWay.DrawOptions.IsStyleVisible := False;
+        {$ifdef PROFILE_BUILD_SCENE}
+        ProfLeave(pnCalculatePaths);
+        {$endif}
         Exit;
       end;
 
@@ -1285,6 +1323,9 @@ begin
 
     Result := True;
   end;
+  {$ifdef PROFILE_BUILD_SCENE}
+  ProfLeave(pnCalculatePaths);
+  {$endif}
 end;
 
 procedure TMapPainter.PrepareWays(const AStyleConfig: TStyleConfig;
@@ -1414,6 +1455,9 @@ var
   pRing: ^TMapAreaRing;
 
 begin
+  {$ifdef PROFILE_BUILD_SCENE}
+  ProfEnter(pnPrepareArea);
+  {$endif}
   SetLength(td, Length(AArea.Rings));
   FBorderStyles.Clear();
   SubIndex := 0;
@@ -1593,6 +1637,9 @@ begin
 
     //Inc(RingId);
   end;
+  {$ifdef PROFILE_BUILD_SCENE}
+  ProfLeave(pnPrepareArea);
+  {$endif}
 end;
 
 procedure TMapPainter.PrepareAreaLabel(const AStyleConfig: TStyleConfig;
@@ -3172,11 +3219,19 @@ var
   i: Integer;
   pAreaData: ^TAreaData;
 begin
+  {$ifdef PROFILE_BUILD_SCENE}
+  ProfEnter(pnPrepareAreaObject);
+  {$endif}
   Result := False;
   FAreaDataList.Clear();
   PrepareArea(FStyleConfig, AProjection, AParameter, AArea, AOrderIndex);
   if (FAreaDataList.Count = 0) then
+  begin
+    {$ifdef PROFILE_BUILD_SCENE}
+    ProfLeave(pnPrepareAreaObject);
+    {$endif}
     Exit;
+  end;
 
   for i := 0 to FAreaDataList.Count - 1 do
     DrawArea(AProjection, AParameter, FAreaDataList.PItems[i]^);
@@ -3206,6 +3261,9 @@ begin
   end;
 
   Result := True;
+  {$ifdef PROFILE_BUILD_SCENE}
+  ProfLeave(pnPrepareAreaObject);
+  {$endif}
 end;
 
 function TMapPainter.PrepareWayObject(const AProjection: TProjection;
@@ -3216,6 +3274,9 @@ var
   i: Integer;
   Ref: TObjectFileRef;
 begin
+  {$ifdef PROFILE_BUILD_SCENE}
+  ProfEnter(pnPrepareWayObject);
+  {$endif}
   Result := False;
   FWayDataList.Clear();
   FWayPathDataList.Clear();
@@ -3253,13 +3314,22 @@ begin
   end;
 
   Result := (FWayDataList.Count > 0) or (FWayPathDataList.Count > 0);
+  {$ifdef PROFILE_BUILD_SCENE}
+  ProfLeave(pnPrepareWayObject);
+  {$endif}
 end;
 
 function TMapPainter.PrepareNodeObject(const AProjection: TProjection;
   const AParameter: TMapParameter; const ANode: TMapNode): Boolean;
 begin
+  {$ifdef PROFILE_BUILD_SCENE}
+  ProfEnter(pnPrepareNodeObject);
+  {$endif}
   PrepareNode(FStyleConfig, AProjection, AParameter, ANode);
   Result := True;
+  {$ifdef PROFILE_BUILD_SCENE}
+  ProfLeave(pnPrepareNodeObject);
+  {$endif}
 end;
 
 { TAreaDataList }

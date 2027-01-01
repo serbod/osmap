@@ -13,7 +13,7 @@ uses
   Spin, Menus, Buttons, Types, IniFiles,
   OsMapPainter, OsMapProjection, OsMapObjects,
   OsMapStyleConfig, OsMapObjTypes, OsMapManager, OsMapFormatMp, OsMapFormatPbf, OsMapTypes,
-  OsMapGeometry
+  OsMapGeometry, OsMapProfile
   {$ifdef AggPainter}
   , OsMapPainterAgg, PainterAggForm
   {$endif}
@@ -21,7 +21,7 @@ uses
   , OsMapPainterBGRA, PainterBgraForm
   {$endif}
   {$ifdef OpenGLPainter}
-  , OsMapPainterOpenGL, PainterOpenGLForm, OsMapObjectBuilder
+  , OsMapPainterOpenGL, PainterOpenGLForm, OsMapObjectBuilder, OsMapSceneOpenGL
   {$endif}
   ;
 
@@ -92,6 +92,9 @@ type
 
     {$ifdef OpenGLPainter}
     procedure UpdateBuilderView();
+    {$ifdef PROFILE_BUILD_SCENE}
+    procedure SampleBuildSceneArrays();
+    {$endif}
     {$endif}
 
     procedure ReadIni();
@@ -107,6 +110,7 @@ type
     procedure LogMsg(AMsg: string);
     {$ifdef OpenGLPainter}
     function ProcessBuilder(): Boolean;
+    function BuilderIsReady(): Boolean;
     {$endif}
 
     property MapManager: TMapManager read FMapManager;
@@ -142,9 +146,23 @@ begin
 end;
 
 procedure TForm1.FormCreate(Sender: TObject);
+var
+  ini: TIniFile;
 begin
   panInfo.Visible := False;
   panLog.Visible := False;
+
+  // fullscreen mode from [main] FullScreen (default 0 - normal window)
+  ini := TIniFile.Create('test.ini');
+  try
+    if ini.ReadInteger('main', 'FullScreen', 0) <> 0 then
+    begin
+      BorderStyle := bsNone;
+      FormStyle := fsStayOnTop;
+    end;
+  finally
+    ini.Free;
+  end;
 
   {$ifdef AggPainter}
   FPainterForm := TFormPainterAgg.Create(Self);
@@ -239,6 +257,47 @@ begin
     FMapManager.MapParameter) then
     Result := True;
 end;
+
+{$ifdef PROFILE_BUILD_SCENE}
+procedure TForm1.SampleBuildSceneArrays();
+var
+  Scene: TScene;
+  Layer: TSceneLayer;
+
+  procedure SampleLayer(ATag: TProfArrayTag; const AName: string);
+  begin
+    Layer := Scene.FindLayer(AName);
+    if Assigned(Layer) then
+      ProfSample(ATag, Layer.Count)
+    else
+      ProfSample(ATag, 0);
+  end;
+
+begin
+  if not Assigned(FMapPainter) then
+    Exit;
+  Scene := FMapPainter.Scene;
+  if not Assigned(Scene) then
+    Exit;
+  SampleLayer(atBuildSceneBackground, SceneLayerBackground);
+  SampleLayer(atBuildSceneAreas, SceneLayerAreas);
+  SampleLayer(atBuildSceneWays, SceneLayerWays);
+  SampleLayer(atBuildSceneDecorations, SceneLayerDecorations);
+  SampleLayer(atBuildSceneSymbols, SceneLayerSymbols);
+  SampleLayer(atBuildSceneLabels, SceneLayerLabels);
+  SampleLayer(atBuildSceneOverlays, SceneLayerOverlays);
+  ProfSample(atBuildSceneTotal, Scene.TotalItemCount);
+end;
+{$endif}
+
+function TForm1.BuilderIsReady(): Boolean;
+begin
+  Result := Assigned(FBuilder) and FBuilder.IsReady();
+  {$ifdef PROFILE_BUILD_SCENE}
+  if Result then
+    SampleBuildSceneArrays();
+  {$endif}
+end;
 {$endif}
 
 procedure TForm1.FormMouseWheel(Sender: TObject; Shift: TShiftState;
@@ -330,6 +389,9 @@ var
   n: Integer;
   s: string;
 begin
+  {$if defined(PROFILE_LOAD_PBF) or defined(PROFILE_BUILD_SCENE) or defined(PROFILE_RENDER_SCENE)}
+  ProfStart;
+  {$endif}
   ini := TIniFile.Create('test.ini');
   try
     // autoload maps
@@ -346,6 +408,9 @@ begin
     fseLon.Value := ini.ReadFloat('main', 'StartPointLon', fseLon.Value);
     seMagLevel.Value := ini.ReadInteger('main', 'StartMagLevel', seMagLevel.Value);
 
+    // fullscreen window
+    if ini.ReadInteger('main', 'FullScreen', 0) <> 0 then
+      Self.WindowState := wsMaximized;
   finally
     FreeAndNil(ini);
   end;
@@ -371,7 +436,20 @@ begin
   if sExt = '.mp' then
     ImportFromMpFile(MapManager, AFileName)
   else if sExt = '.pbf' then
-    ImportFromPbfFile(MapManager, AFileName)
+  begin
+    {$ifdef PROFILE_LOAD_PBF}
+    ProfBeginLoadPbf;
+    ProfSample(atLoadAreaList, MapManager.MapData.AreaList.Count);
+    ProfSample(atLoadWayList, MapManager.MapData.WayList.Count);
+    ProfSample(atLoadNodeList, MapManager.MapData.NodeList.Count);
+    {$endif}
+    ImportFromPbfFile(MapManager, AFileName);
+    {$ifdef PROFILE_LOAD_PBF}
+    ProfSample(atLoadAreaList, MapManager.MapData.AreaList.Count);
+    ProfSample(atLoadWayList, MapManager.MapData.WayList.Count);
+    ProfSample(atLoadNodeList, MapManager.MapData.NodeList.Count);
+    {$endif}
+  end
   else if sExt = '.mbd' then
   begin
     MapManager.LoadWaysFromFile(MapManager.WaysFileName);
@@ -391,6 +469,13 @@ begin
   dt1 := Now();
   MapManager.SortAreas();
   dt2 := Now();
+
+  {$ifdef PROFILE_LOAD_PBF}
+  ProfSample(atLoadAreaList, MapManager.MapData.AreaList.Count);
+  ProfSample(atLoadWayList, MapManager.MapData.WayList.Count);
+  ProfSample(atLoadNodeList, MapManager.MapData.NodeList.Count);
+  ProfEndLoadPbf;
+  {$endif}
 
   LogMsg(Format('Areas sorted (%s)', [FormatDateTime('nn:ss.zzz', dt2-dt1)]));
 
@@ -504,6 +589,10 @@ var
   View: TViewRect;
   {$endif}
 begin
+  {$ifdef PROFILE_BUILD_SCENE}
+  ProfBeginBuild;
+  {$endif}
+
   Coord.Lat := ALat;
   Coord.Lon := ALon;
   MagLev := Byte(AMagLevel);
@@ -548,6 +637,9 @@ begin
   View.Height := ViewH;
   if Assigned(FBuilder) then
     FBuilder.StartBuild(MagLev, Screen.PixelsPerInch, View);
+  {$ifdef PROFILE_BUILD_SCENE}
+  SampleBuildSceneArrays();
+  {$endif}
 
   FPainterForm.OpenGLControl1.Invalidate;
   {$else}

@@ -52,7 +52,17 @@
         <HasResources Value="True"/>
         <ResourceBaseClass Value="Form"/>
       </Unit1>
-    </Units>
+        <Unit>
+      <Filename Value="osmpbfreader.pas"/>
+      <IsPartOfProject Value="True"/>
+      <UnitName Value="OsMapPbfReader"/>
+    </Unit>
+    <Unit>
+      <Filename Value="osmapformatpbf.pas"/>
+      <IsPartOfProject Value="True"/>
+      <UnitName Value="OsMapFormatPbf"/>
+    </Unit>
+  </Units>
   </ProjectOptions>
   <CompilerOptions>
     <Version Value="11"/>

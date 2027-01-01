@@ -184,7 +184,7 @@ type
 
 implementation
 
-uses LazUTF8;
+uses LazUTF8, OsMapProfile;
 
 { TPreparedObject }
 
@@ -198,12 +198,18 @@ begin
   Items := TList.Create;
   TextLabels := TTextLabelList.Create(True);
   ContourLabels := TContourLabelList.Create(True);
+  {$ifdef PROFILE_BUILD_SCENE}
+  ProfObjCreated(okPreparedObject);
+  {$endif}
 end;
 
 destructor TPreparedObject.Destroy;
 var
   i: Integer;
 begin
+  {$ifdef PROFILE_BUILD_SCENE}
+  ProfObjDestroyed(okPreparedObject);
+  {$endif}
   if Assigned(Items) then
   begin
     for i := 0 to Items.Count - 1 do
@@ -379,8 +385,16 @@ var
   end;
 
 begin
+  {$ifdef PROFILE_BUILD_SCENE}
+  ProfEnter(pnDrawSymbol);
+  {$endif}
   if not Assigned(ASymbol) then
+  begin
+    {$ifdef PROFILE_BUILD_SCENE}
+    ProfLeave(pnDrawSymbol);
+    {$endif}
     Exit;
+  end;
 
   ASymbol.GetBoundingBox(MinX, MinY, MaxX, MaxY);
   CenterX := (MinX + MaxX) / 2;
@@ -454,10 +468,18 @@ begin
   end;
 
   if Length(Shapes) = 0 then
+  begin
+    {$ifdef PROFILE_BUILD_SCENE}
+    ProfLeave(pnDrawSymbol);
+    {$endif}
     Exit;
+  end;
 
   Layer := FScene.GetBuiltinLayer(SceneLayerSymbols);
   Layer.AddSymbol(X, Y, Shapes);
+  {$ifdef PROFILE_BUILD_SCENE}
+  ProfLeave(pnDrawSymbol);
+  {$endif}
 end;
 
 procedure TMapPainterOpenGL.DrawPath(const AProjection: TProjection;
@@ -471,6 +493,9 @@ var
   Layer: TSceneLayer;
   Key: TSceneSortKey;
 begin
+  {$ifdef PROFILE_BUILD_SCENE}
+  ProfEnter(pnDrawPath);
+  {$endif}
   if AParameter.IsDrawWaysBorder and (not FIsDrawingWayBorder) then
   begin
     FIsDrawingWayBorder := True;
@@ -488,7 +513,12 @@ begin
 
   n := ATransEnd - ATransStart + 1;
   if n <= 0 then
+  begin
+    {$ifdef PROFILE_BUILD_SCENE}
+    ProfLeave(pnDrawPath);
+    {$endif}
     Exit;
+  end;
 
   Item := TSceneLineItem.Create;
   SetLength(Item.Points, n);
@@ -518,6 +548,9 @@ begin
 
   Layer := FScene.GetBuiltinLayer(SceneLayerWays);
   Layer.AddItemSorted(Item);
+  {$ifdef PROFILE_BUILD_SCENE}
+  ProfLeave(pnDrawPath);
+  {$endif}
 end;
 
 procedure TMapPainterOpenGL.RegisterRegularLabel(const AProjection: TProjection;
@@ -573,11 +606,17 @@ procedure TMapPainterOpenGL.DrawLabel(AProjection: TProjection;
 var
   Layer: TSceneLayer;
 begin
+  {$ifdef PROFILE_BUILD_SCENE}
+  ProfEnter(pnDrawLabel);
+  {$endif}
   if FLabelLayouter.IsOverlay(ALabel) then
     Layer := FScene.GetBuiltinLayer(SceneLayerOverlays)
   else
     Layer := FScene.GetBuiltinLayer(SceneLayerLabels);
   AddLabelItem(Layer, X, Y, AMapLabel, ALabel);
+  {$ifdef PROFILE_BUILD_SCENE}
+  ProfLeave(pnDrawLabel);
+  {$endif}
 end;
 
 procedure TMapPainterOpenGL.DrawGlyphs(AProjection: TProjection;
@@ -587,6 +626,9 @@ var
   layoutGlyph: TMapGlyph;
   Layer: TSceneLayer;
 begin
+  {$ifdef PROFILE_BUILD_SCENE}
+  ProfEnter(pnDrawGlyphs);
+  {$endif}
   Assert(Assigned(AStyle));
   Layer := FScene.GetBuiltinLayer(SceneLayerOverlays);
   for layoutGlyph in AGlyphs do
@@ -595,6 +637,9 @@ begin
       layoutGlyph.TextChar, layoutGlyph.Width, layoutGlyph.Height,
       layoutGlyph.Angle, SceneColorBlack);
   end;
+  {$ifdef PROFILE_BUILD_SCENE}
+  ProfLeave(pnDrawGlyphs);
+  {$endif}
 end;
 
 procedure TMapPainterOpenGL.DrawLabelLists(const AProjection: TProjection;
@@ -608,6 +653,9 @@ var
   elementRectangle: TDoubleRectangle;
   ConLabel: TContourLabel;
 begin
+  {$ifdef PROFILE_BUILD_SCENE}
+  ProfEnter(pnDrawLabelLists);
+  {$endif}
   OverlayElements.Clear();
   TextElements.Clear();
   // draw symbols and icons first, then standard labels and then overlays
@@ -665,6 +713,9 @@ begin
       Continue;
     DrawGlyphs(AProjection, AParameter, ConLabel.Style, ConLabel.Glyphs);
   end;
+  {$ifdef PROFILE_BUILD_SCENE}
+  ProfLeave(pnDrawLabelLists);
+  {$endif}
 end;
 
 procedure TMapPainterOpenGL.DrawLabels(const AProjection: TProjection;
@@ -682,6 +733,9 @@ procedure TMapPainterOpenGL.ApplyObjectLabels(const AProjection: TProjection;
   AContourLabels: TContourLabelList;
   const AViewRect: TDoubleRectangle);
 begin
+  {$ifdef PROFILE_BUILD_SCENE}
+  ProfEnter(pnApplyObjectLabels);
+  {$endif}
   FScene.FontName := AParameter.FontName;
   FLabelLayouter.Reset();
   FLabelLayouter.SetViewport(AViewRect);
@@ -689,13 +743,22 @@ begin
     FLabelLayouter.SetLayoutOverlap(0)
   else
     FLabelLayouter.SetLayoutOverlap(1);
+  {$ifdef PROFILE_BUILD_SCENE}
+  ProfEnter(pnLayoutLists);
+  {$endif}
   FLabelLayouter.LayoutLists(AProjection, AParameter, ATextLabels,
     AContourLabels);
+  {$ifdef PROFILE_BUILD_SCENE}
+  ProfLeave(pnLayoutLists);
+  {$endif}
   // replace label layers atomically
   FScene.GetBuiltinLayer(SceneLayerLabels).Clear;
   FScene.GetBuiltinLayer(SceneLayerOverlays).Clear;
   FScene.GetBuiltinLayer(SceneLayerSymbols).Clear;
   DrawLabelLists(AProjection, AParameter, ATextLabels, AContourLabels);
+  {$ifdef PROFILE_BUILD_SCENE}
+  ProfLeave(pnApplyObjectLabels);
+  {$endif}
 end;
 
 procedure TMapPainterOpenGL.PrepareBegin(const AProjection: TProjection;
@@ -780,6 +843,12 @@ var
   Layer: TSceneLayer;
   Key: TSceneSortKey;
 begin
+  {$ifdef PROFILE_BUILD_SCENE}
+  ProfEnter(pnDrawArea);
+  {$endif}
+  {$ifdef PROFILE_BUILD_SCENE}
+  ProfEnter(pnDrawAreaInit);
+  {$endif}
   HasFill := Assigned(AAreaData.FillStyle) and
     AAreaData.FillStyle.FillColor.IsVisible;
 
@@ -793,10 +862,21 @@ begin
     HasBorder := (BorderWidth >= AParameter.LineMinWidthPixel) and
       AAreaData.BorderStyle.Color.IsVisible;
   end;
+  {$ifdef PROFILE_BUILD_SCENE}
+  ProfLeave(pnDrawAreaInit);
+  {$endif}
 
   if (not HasFill) and (not HasBorder) then
+  begin
+    {$ifdef PROFILE_BUILD_SCENE}
+    ProfLeave(pnDrawArea);
+    {$endif}
     Exit;
+  end;
 
+  {$ifdef PROFILE_BUILD_SCENE}
+  ProfEnter(pnDrawAreaItem);
+  {$endif}
   Item := TScenePolygonItem.Create;
   Item.Ref.Assign(AAreaData.Ref);
 
@@ -843,10 +923,22 @@ begin
     Item.BorderColor := SceneColorTransparent;
     Item.BorderWidth := 0;
   end;
+  {$ifdef PROFILE_BUILD_SCENE}
+  ProfLeave(pnDrawAreaItem);
+  {$endif}
 
+  {$ifdef PROFILE_BUILD_SCENE}
+  ProfEnter(pnDrawAreaTessellate);
+  {$endif}
   if HasFill then
     Item.Tessellate;
+  {$ifdef PROFILE_BUILD_SCENE}
+  ProfLeave(pnDrawAreaTessellate);
+  {$endif}
 
+  {$ifdef PROFILE_BUILD_SCENE}
+  ProfEnter(pnDrawAreaLayer);
+  {$endif}
   SceneClearSortKey(Key);
   Key[0] := AAreaData.AreaIndex;
   Key[1] := AAreaData.SubIndex;
@@ -854,6 +946,12 @@ begin
 
   Layer := FScene.GetBuiltinLayer(SceneLayerAreas);
   Layer.AddItemSorted(Item);
+  {$ifdef PROFILE_BUILD_SCENE}
+  ProfLeave(pnDrawAreaLayer);
+  {$endif}
+  {$ifdef PROFILE_BUILD_SCENE}
+  ProfLeave(pnDrawArea);
+  {$endif}
 end;
 
 procedure TMapPainterOpenGL.OnTextLayoutHandler(out ALabel: TMapLabel;
@@ -918,6 +1016,9 @@ procedure TMapPainterOpenGL.DrawWay(AStyleConfig: TStyleConfig;
   const AProjection: TProjection; const AParameter: TMapParameter;
   const AData: TWayData);
 begin
+  {$ifdef PROFILE_BUILD_SCENE}
+  ProfEnter(pnDrawWay);
+  {$endif}
   FCurrentWayRef.Assign(AData.Ref);
   SceneClearSortKey(FCurrentWaySortKey);
   FCurrentWaySortKey[0] := AData.SortGroup;
@@ -931,6 +1032,9 @@ begin
   finally
     FCurrentWayRef.Invalidate();
   end;
+  {$ifdef PROFILE_BUILD_SCENE}
+  ProfLeave(pnDrawWay);
+  {$endif}
 end;
 
 function TMapPainterOpenGL.DrawMap(AProjection: TProjection;

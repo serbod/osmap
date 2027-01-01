@@ -24,9 +24,9 @@ interface
 
 uses
   Classes, SysUtils, Math, Types,
-  gl, glu,
+  gl,
   BGRABitmap, BGRABitmapTypes,
-  OsMapTypes, OsMapStyles;
+  OsMapTypes, OsMapStyles, OsMapEarCut;
 
 const
   SceneLayerBackground  = 'background';
@@ -91,7 +91,7 @@ function SceneColorFromMap(const AColor: TMapColor): TSceneColor;
 procedure SceneClearSortKey(out AKey: TSceneSortKey);
 function SceneCompareSortKey(const A, B: TSceneSortKey): Integer;
 
-{ Triangulate polygon with holes using GLU tessellator. Winding rule is ODD. }
+{ Triangulate polygon with holes using Earcut. }
 function SceneTessellatePolygon(const AOuterRing: TScenePointArray;
   const AHoles: TScenePointArrayArray;
   out ATriangles: TScenePointArray): Boolean;
@@ -135,6 +135,7 @@ type
     MinX, MinY, MaxX, MaxY: TReal;
 
     constructor Create;
+    destructor Destroy; override;
     procedure ResetBounds;
     procedure IncludePoint(AX, AY: TReal);
     procedure UpdateBounds; virtual;
@@ -438,6 +439,8 @@ procedure UnlockFontEngine;
 
 implementation
 
+uses OsMapProfile;
+
 {$macro on}
 {$ifdef Windows}
   {$define scneglext:=stdcall}
@@ -456,113 +459,6 @@ end;
 procedure UnlockFontEngine;
 begin
   LeaveCriticalSection(GFontEngineLock);
-end;
-
-{ Per-thread state for GLU tessellation callbacks (callbacks can't be
-  closures). threadvar makes tessellation safe to run concurrently on the
-  main thread and the background build worker. }
-threadvar
-  TessVerts: array of GLdouble;
-  TessVertCount: Integer;
-  TessOut: TScenePointArray;
-  TessOutCount: Integer;
-  TessPrim: TScenePointArray;
-  TessPrimCount: Integer;
-  TessPrimMode: GLenum;
-  TessHadError: Boolean;
-
-procedure TessEnsureOutCapacity(AExtra: Integer);
-var
-  NewCap: Integer;
-begin
-  if TessOutCount + AExtra > Length(TessOut) then
-  begin
-    NewCap := Length(TessOut) * 2;
-    if NewCap < 64 then
-      NewCap := 64;
-    while NewCap < TessOutCount + AExtra do
-      NewCap := NewCap * 2;
-    SetLength(TessOut, NewCap);
-  end;
-end;
-
-procedure TessAppendTriangle(const AP1, AP2, AP3: TScenePoint);
-begin
-  TessEnsureOutCapacity(3);
-  TessOut[TessOutCount] := AP1;
-  TessOut[TessOutCount + 1] := AP2;
-  TessOut[TessOutCount + 2] := AP3;
-  Inc(TessOutCount, 3);
-end;
-
-procedure TessBeginCB(AMode: GLenum); scneglext;
-begin
-  TessPrimMode := AMode;
-  TessPrimCount := 0;
-end;
-
-procedure TessVertexCB(AData: Pointer); scneglext;
-var
-  PD: PDouble;
-begin
-  if TessPrimCount >= Length(TessPrim) then
-    SetLength(TessPrim, Max(16, Length(TessPrim) * 2));
-  PD := PDouble(AData);
-  TessPrim[TessPrimCount].X := PD[0];
-  TessPrim[TessPrimCount].Y := PD[1];
-  Inc(TessPrimCount);
-end;
-
-procedure TessEndCB; scneglext;
-var
-  i: Integer;
-begin
-  if TessPrimMode = GL_TRIANGLES then
-  begin
-    i := 0;
-    while i + 2 < TessPrimCount do
-    begin
-      TessAppendTriangle(TessPrim[i], TessPrim[i + 1], TessPrim[i + 2]);
-      Inc(i, 3);
-    end;
-  end
-  else if TessPrimMode = GL_TRIANGLE_FAN then
-  begin
-    for i := 1 to TessPrimCount - 2 do
-      TessAppendTriangle(TessPrim[0], TessPrim[i], TessPrim[i + 1]);
-  end
-  else if TessPrimMode = GL_TRIANGLE_STRIP then
-  begin
-    for i := 2 to TessPrimCount - 1 do
-      TessAppendTriangle(TessPrim[i - 2], TessPrim[i - 1], TessPrim[i]);
-  end
-  else if TessPrimMode = GL_QUADS then
-  begin
-    i := 0;
-    while i + 3 < TessPrimCount do
-    begin
-      TessAppendTriangle(TessPrim[i], TessPrim[i + 1], TessPrim[i + 2]);
-      TessAppendTriangle(TessPrim[i], TessPrim[i + 2], TessPrim[i + 3]);
-      Inc(i, 4);
-    end;
-  end;
-end;
-
-procedure TessCombineCB(const ACoords: PGLdouble; AData: Pointer;
-  const AWeights: PGLfloat; AOutData: PPointer); scneglext;
-begin
-  if TessVertCount * 3 + 2 >= Length(TessVerts) then
-    SetLength(TessVerts, Length(TessVerts) * 2 + 64);
-  TessVerts[TessVertCount * 3] := ACoords[0];
-  TessVerts[TessVertCount * 3 + 1] := ACoords[1];
-  TessVerts[TessVertCount * 3 + 2] := 0;
-  AOutData^ := @TessVerts[TessVertCount * 3];
-  Inc(TessVertCount);
-end;
-
-procedure TessErrorCB(AErr: GLenum); scneglext;
-begin
-  TessHadError := True;
 end;
 
 function SceneColor(AR, AG, AB, AA: Byte): TSceneColor;
@@ -610,10 +506,11 @@ function SceneTessellatePolygon(const AOuterRing: TScenePointArray;
   const AHoles: TScenePointArrayArray;
   out ATriangles: TScenePointArray): Boolean;
 var
-  Tess: PGLUtesselator;
-  Ring: TScenePointArray;
-  i, j, TotalPts, RingIdx, RingCount: Integer;
-  HasRing: Boolean;
+  Points: TScenePointArray;
+  Data: array of Double;
+  HoleIndices: array of Integer;
+  TriIndices: TEarCutIntArray;
+  i, j, k, OuterCount, RingCount, TotalPts, HoleCount: Integer;
 
   function PointEquals(const A, B: TScenePoint): Boolean; inline;
   begin
@@ -627,81 +524,66 @@ var
       Dec(ACount);
   end;
 
-  procedure AddContour(const ARing: TScenePointArray; ACount: Integer);
+  procedure AddPoints(const ARing: TScenePointArray; ACount: Integer);
   var
-    k: Integer;
+    m: Integer;
   begin
-    if ACount < 3 then
-      Exit;
-    gluTessBeginContour(Tess);
-    for k := 0 to ACount - 1 do
+    for m := 0 to ACount - 1 do
     begin
-      TessVerts[TessVertCount * 3] := ARing[k].X;
-      TessVerts[TessVertCount * 3 + 1] := ARing[k].Y;
-      TessVerts[TessVertCount * 3 + 2] := 0;
-      gluTessVertex(Tess, @TessVerts[TessVertCount * 3],
-        @TessVerts[TessVertCount * 3]);
-      Inc(TessVertCount);
+      Points[TotalPts] := ARing[m];
+      Data[TotalPts * 2] := ARing[m].X;
+      Data[TotalPts * 2 + 1] := ARing[m].Y;
+      Inc(TotalPts);
     end;
-    gluTessEndContour(Tess);
   end;
 
 begin
   Result := False;
   SetLength(ATriangles, 0);
-  TessOutCount := 0;
-  TessHadError := False;
 
-  // count all input points for preallocated vertex storage
-  TotalPts := 0;
-  CountRing(AOuterRing, i);
-  if i >= 3 then
-    Inc(TotalPts, i);
+  CountRing(AOuterRing, OuterCount);
+  if OuterCount < 3 then
+    Exit;
+
+  TotalPts := OuterCount;
+  HoleCount := 0;
   for j := 0 to Length(AHoles) - 1 do
   begin
     CountRing(AHoles[j], RingCount);
     if RingCount >= 3 then
-      Inc(TotalPts, RingCount);
-  end;
-  if TotalPts < 3 then
-    Exit;
-
-  SetLength(TessVerts, (TotalPts * 4 + 64) * 3);
-  TessVertCount := 0;
-  SetLength(TessOut, Max(64, TotalPts * 3));
-  SetLength(TessPrim, 64);
-
-  Tess := gluNewTess();
-  if Tess = nil then
-    Exit;
-  try
-    gluTessProperty(Tess, GLU_TESS_WINDING_RULE, GLU_TESS_WINDING_ODD);
-    gluTessCallback(Tess, GLU_TESS_BEGIN, _GLUfuncptr(@TessBeginCB));
-    gluTessCallback(Tess, GLU_TESS_VERTEX, _GLUfuncptr(@TessVertexCB));
-    gluTessCallback(Tess, GLU_TESS_END, _GLUfuncptr(@TessEndCB));
-    gluTessCallback(Tess, GLU_TESS_COMBINE, _GLUfuncptr(@TessCombineCB));
-    gluTessCallback(Tess, GLU_TESS_ERROR, _GLUfuncptr(@TessErrorCB));
-
-    gluTessBeginPolygon(Tess, nil);
-    Ring := AOuterRing;
-    CountRing(Ring, i);
-    AddContour(Ring, i);
-    for j := 0 to Length(AHoles) - 1 do
     begin
-      Ring := AHoles[j];
-      CountRing(Ring, i);
-      AddContour(Ring, i);
+      Inc(TotalPts, RingCount);
+      Inc(HoleCount);
     end;
-    gluTessEndPolygon(Tess);
-  finally
-    gluDeleteTess(Tess);
   end;
 
-  // compact output
-  SetLength(TessOut, TessOutCount);
-  ATriangles := TessOut;
-  TessOut := nil;
-  Result := (not TessHadError) and (Length(ATriangles) >= 3);
+  SetLength(Points, TotalPts);
+  SetLength(Data, TotalPts * 2);
+  SetLength(HoleIndices, HoleCount);
+
+  TotalPts := 0;
+  AddPoints(AOuterRing, OuterCount);
+
+  k := 0;
+  for j := 0 to Length(AHoles) - 1 do
+  begin
+    CountRing(AHoles[j], RingCount);
+    if RingCount >= 3 then
+    begin
+      HoleIndices[k] := TotalPts;
+      Inc(k);
+      AddPoints(AHoles[j], RingCount);
+    end;
+  end;
+
+  TriIndices := EarCut(Data, HoleIndices);
+  if Length(TriIndices) < 3 then
+    Exit;
+
+  SetLength(ATriangles, Length(TriIndices));
+  for i := 0 to Length(TriIndices) - 1 do
+    ATriangles[i] := Points[TriIndices[i]];
+  Result := True;
 end;
 
 { TSceneColor / TLineCap helpers }
@@ -778,6 +660,35 @@ begin
   MinY := 0;
   MaxX := 0;
   MaxY := 0;
+  {$ifdef PROFILE_BUILD_SCENE}
+  if Self is TScenePolygonItem then
+    ProfObjCreated(okScenePolygonItem)
+  else if Self is TSceneLineItem then
+    ProfObjCreated(okSceneLineItem)
+  else if Self is TSceneSymbolItem then
+    ProfObjCreated(okSceneSymbolItem)
+  else if Self is TSceneTextItem then
+    ProfObjCreated(okSceneTextItem)
+  else if Self is TSceneGlyphItem then
+    ProfObjCreated(okSceneGlyphItem);
+  {$endif}
+end;
+
+destructor TSceneItem.Destroy;
+begin
+  {$ifdef PROFILE_BUILD_SCENE}
+  if Self is TScenePolygonItem then
+    ProfObjDestroyed(okScenePolygonItem)
+  else if Self is TSceneLineItem then
+    ProfObjDestroyed(okSceneLineItem)
+  else if Self is TSceneSymbolItem then
+    ProfObjDestroyed(okSceneSymbolItem)
+  else if Self is TSceneTextItem then
+    ProfObjDestroyed(okSceneTextItem)
+  else if Self is TSceneGlyphItem then
+    ProfObjDestroyed(okSceneGlyphItem);
+  {$endif}
+  inherited Destroy;
 end;
 
 procedure TSceneItem.ResetBounds;
@@ -832,6 +743,10 @@ begin
   SetLength(OuterRing, Length(APoints));
   for i := 0 to Length(APoints) - 1 do
     OuterRing[i] := APoints[i];
+  {$ifdef PROFILE_BUILD_SCENE}
+  ProfGeomAdd(gkPolyOuterRings);
+  ProfGeomAdd(gkPolyOuterPoints, Length(APoints));
+  {$endif}
   UpdateBounds;
 end;
 
@@ -844,12 +759,19 @@ begin
   SetLength(Holes[n], Length(APoints));
   for i := 0 to Length(APoints) - 1 do
     Holes[n][i] := APoints[i];
+  {$ifdef PROFILE_BUILD_SCENE}
+  ProfGeomAdd(gkPolyHoleRings);
+  ProfGeomAdd(gkPolyHolePoints, Length(APoints));
+  {$endif}
   UpdateBounds;
 end;
 
 procedure TScenePolygonItem.Tessellate;
 begin
   SceneTessellatePolygon(OuterRing, Holes, Triangles);
+  {$ifdef PROFILE_BUILD_SCENE}
+  ProfGeomAdd(gkPolyTriangles, Length(Triangles) div 3);
+  {$endif}
 end;
 
 procedure TScenePolygonItem.UpdateBounds;
@@ -883,6 +805,9 @@ begin
   ResetBounds;
   for i := 0 to Length(Points) - 1 do
     IncludePoint(Points[i].X, Points[i].Y);
+  {$ifdef PROFILE_BUILD_SCENE}
+  ProfGeomAdd(gkLinePoints, Length(Points));
+  {$endif}
 end;
 
 { TSceneSymbolItem }
@@ -1159,6 +1084,14 @@ begin
   SetLength(Result.Shapes, Length(AShapes));
   for i := 0 to Length(AShapes) - 1 do
     Result.Shapes[i] := AShapes[i];
+  {$ifdef PROFILE_BUILD_SCENE}
+  ProfGeomAdd(gkSymbolShapes, Length(AShapes));
+  for i := 0 to Length(AShapes) - 1 do
+  begin
+    ProfGeomAdd(gkSymbolOutlinePoints, Length(AShapes[i].Outline));
+    ProfGeomAdd(gkSymbolTriangles, Length(AShapes[i].Triangles) div 3);
+  end;
+  {$endif}
   Result.UpdateBounds;
   AddItem(Result);
 end;
@@ -1500,7 +1433,12 @@ begin
   if not Assigned(FEntries) then
     Exit;
   for i := 0 to FEntries.Count - 1 do
+  begin
+    {$ifdef PROFILE_RENDER_SCENE}
+    ProfObjDestroyed(okSceneTextTexture);
+    {$endif}
     Dispose(PSceneTextTexture(FEntries.Objects[i]));
+  end;
   FEntries.Clear;
 end;
 
@@ -1523,6 +1461,9 @@ var
   Entry: PSceneTextTexture;
   FontH: Integer;
 begin
+  {$ifdef PROFILE_RENDER_SCENE}
+  ProfEnter(pnGetTexture);
+  {$endif}
   Result := False;
   FillChar(AEntry, SizeOf(AEntry), 0);
   FontH := Max(1, AFontHeight);
@@ -1532,6 +1473,9 @@ begin
   begin
     AEntry := PSceneTextTexture(FEntries.Objects[Idx])^;
     Result := True;
+    {$ifdef PROFILE_RENDER_SCENE}
+    ProfLeave(pnGetTexture);
+    {$endif}
     Exit;
   end;
 
@@ -1600,11 +1544,18 @@ begin
     Entry^.UMax := W / POTW;
     Entry^.VMax := H / POTH;
     FEntries.AddObject(Key, TObject(Entry));
+    {$ifdef PROFILE_RENDER_SCENE}
+    ProfObjCreated(okSceneTextTexture);
+    ProfSample(atRenderTextureEntries, FEntries.Count);
+    {$endif}
     AEntry := Entry^;
     Result := True;
   except
     Result := False;
   end;
+  {$ifdef PROFILE_RENDER_SCENE}
+  ProfLeave(pnGetTexture);
+  {$endif}
 end;
 
 procedure TSceneTextureCache.ReleaseGLResources;
@@ -1648,6 +1599,9 @@ begin
     while NewCap < FVertCount + ACount do
       NewCap := NewCap * 2;
     SetLength(FVerts, NewCap);
+    {$ifdef PROFILE_RENDER_SCENE}
+    ProfSample(atRenderVertsCap, Length(FVerts));
+    {$endif}
   end;
 end;
 
@@ -1684,8 +1638,16 @@ end;
 
 procedure TSceneRenderer.Flush;
 begin
+  {$ifdef PROFILE_RENDER_SCENE}
+  ProfEnter(pnFlush);
+  {$endif}
   if FVertCount <= 0 then
+  begin
+    {$ifdef PROFILE_RENDER_SCENE}
+    ProfLeave(pnFlush);
+    {$endif}
     Exit;
+  end;
   glDisable(GL_TEXTURE_2D);
   glEnableClientState(GL_VERTEX_ARRAY);
   glEnableClientState(GL_COLOR_ARRAY);
@@ -1695,6 +1657,9 @@ begin
   glDisableClientState(GL_COLOR_ARRAY);
   glDisableClientState(GL_VERTEX_ARRAY);
   FVertCount := 0;
+  {$ifdef PROFILE_RENDER_SCENE}
+  ProfLeave(pnFlush);
+  {$endif}
 end;
 
 procedure TSceneRenderer.AddCircle(AX, AY, ARadius: TReal;
@@ -2176,7 +2141,12 @@ var
   i: Integer;
 begin
   if Length(FScreenPts) <> Length(APoints) then
+  begin
     SetLength(FScreenPts, Length(APoints));
+    {$ifdef PROFILE_RENDER_SCENE}
+    ProfSample(atRenderScreenPtsCap, Length(FScreenPts));
+    {$endif}
+  end;
   for i := 0 to Length(APoints) - 1 do
   begin
     FScreenPts[i].X := (APoints[i].X - FCamX) * FCamZoom;
@@ -2238,10 +2208,18 @@ var
   end;
 
 begin
+  {$ifdef PROFILE_RENDER_SCENE}
+  ProfEnter(pnRenderPolygon);
+  {$endif}
   Margin := (AItem.BorderWidth + 2) / FCamZoom;
   if not IsVisibleRect(AItem.MinX - Margin, AItem.MinY - Margin,
     AItem.MaxX + Margin, AItem.MaxY + Margin) then
+  begin
+    {$ifdef PROFILE_RENDER_SCENE}
+    ProfLeave(pnRenderPolygon);
+    {$endif}
     Exit;
+  end;
 
   RenderFill;
 
@@ -2251,21 +2229,40 @@ begin
     for i := 0 to Length(AItem.Holes) - 1 do
       RenderRing(AItem.Holes[i]);
   end;
+  {$ifdef PROFILE_RENDER_SCENE}
+  ProfLeave(pnRenderPolygon);
+  {$endif}
 end;
 
 procedure TSceneRenderer.RenderLine(AItem: TSceneLineItem);
 var
   Margin: TReal;
 begin
+  {$ifdef PROFILE_RENDER_SCENE}
+  ProfEnter(pnRenderLine);
+  {$endif}
   if Length(AItem.Points) = 0 then
+  begin
+    {$ifdef PROFILE_RENDER_SCENE}
+    ProfLeave(pnRenderLine);
+    {$endif}
     Exit;
+  end;
   Margin := (AItem.Width + 2) / FCamZoom;
   if not IsVisibleRect(AItem.MinX - Margin, AItem.MinY - Margin,
     AItem.MaxX + Margin, AItem.MaxY + Margin) then
+  begin
+    {$ifdef PROFILE_RENDER_SCENE}
+    ProfLeave(pnRenderLine);
+    {$endif}
     Exit;
+  end;
   WorldPointsToScreen(AItem.Points);
   StrokeScreenPolyline(FScreenPts, AItem.Closed, AItem.Width * FCamZoom,
     AItem.Dash, AItem.Color, AItem.StartCap, AItem.EndCap);
+  {$ifdef PROFILE_RENDER_SCENE}
+  ProfLeave(pnRenderLine);
+  {$endif}
 end;
 
 procedure TSceneRenderer.RenderSymbol(AItem: TSceneSymbolItem);
@@ -2275,10 +2272,23 @@ var
   i, j: Integer;
   V: PSceneTextVertex;
 begin
+  {$ifdef PROFILE_RENDER_SCENE}
+  ProfEnter(pnRenderSymbol);
+  {$endif}
   if Length(AItem.Shapes) = 0 then
+  begin
+    {$ifdef PROFILE_RENDER_SCENE}
+    ProfLeave(pnRenderSymbol);
+    {$endif}
     Exit;
+  end;
   if not IsVisibleBounds(AItem) then
+  begin
+    {$ifdef PROFILE_RENDER_SCENE}
+    ProfLeave(pnRenderSymbol);
+    {$endif}
     Exit;
+  end;
 
   Z := FCamZoom;
   OX := (AItem.X - FCamX) * Z;
@@ -2335,6 +2345,9 @@ begin
         Shape.BorderColor, capRound, capRound);
     end;
   end;
+  {$ifdef PROFILE_RENDER_SCENE}
+  ProfLeave(pnRenderSymbol);
+  {$endif}
 end;
 
 procedure TSceneRenderer.DrawTexturedQuad(AX, AY, AWidth, AHeight: TReal;
@@ -2390,21 +2403,44 @@ const
     (1, 1), (1, -1), (-1, 1), (-1, -1)
   );
 begin
+  {$ifdef PROFILE_RENDER_SCENE}
+  ProfEnter(pnRenderText);
+  {$endif}
   if (AItem.Text = '') or (AItem.Color.A = 0) then
+  begin
+    {$ifdef PROFILE_RENDER_SCENE}
+    ProfLeave(pnRenderText);
+    {$endif}
     Exit;
+  end;
   if not IsVisibleBounds(AItem) then
+  begin
+    {$ifdef PROFILE_RENDER_SCENE}
+    ProfLeave(pnRenderText);
+    {$endif}
     Exit;
+  end;
 
   FontName := AItem.FontName;
   if FontName = '' then
     FontName := FScene.FontName;
   if not FScene.TextureCache.GetTexture(FontName, AItem.FontHeight,
     AItem.Text, Entry) then
+  begin
+    {$ifdef PROFILE_RENDER_SCENE}
+    ProfLeave(pnRenderText);
+    {$endif}
     Exit;
+  end;
   // Entry has scene pixel size; test it against world camera view bounds
   if not IsVisibleRect(AItem.X, AItem.Y, AItem.X + Entry.Width,
     AItem.Y + Entry.Height) then
+  begin
+    {$ifdef PROFILE_RENDER_SCENE}
+    ProfLeave(pnRenderText);
+    {$endif}
     Exit;
+  end;
 
   Z := FCamZoom;
   SX := (AItem.X - FCamX) * Z;
@@ -2436,6 +2472,9 @@ begin
     glBindTexture(GL_TEXTURE_2D, 0);
     glDisable(GL_TEXTURE_2D);
   end;
+  {$ifdef PROFILE_RENDER_SCENE}
+  ProfLeave(pnRenderText);
+  {$endif}
 end;
 
 procedure TSceneRenderer.RenderGlyph(AItem: TSceneGlyphItem);
@@ -2443,13 +2482,31 @@ var
   Entry: TSceneTextTexture;
   SX, SY, Z: TReal;
 begin
+  {$ifdef PROFILE_RENDER_SCENE}
+  ProfEnter(pnRenderGlyph);
+  {$endif}
   if (AItem.Color.A = 0) or (AItem.TextUTF8 = '') then
+  begin
+    {$ifdef PROFILE_RENDER_SCENE}
+    ProfLeave(pnRenderGlyph);
+    {$endif}
     Exit;
+  end;
   if not IsVisibleBounds(AItem) then
+  begin
+    {$ifdef PROFILE_RENDER_SCENE}
+    ProfLeave(pnRenderGlyph);
+    {$endif}
     Exit;
+  end;
   if not FScene.TextureCache.GetTexture(FScene.FontName,
     Round(AItem.Height), AItem.TextUTF8, Entry) then
+  begin
+    {$ifdef PROFILE_RENDER_SCENE}
+    ProfLeave(pnRenderGlyph);
+    {$endif}
     Exit;
+  end;
 
   Z := FCamZoom;
   SX := (AItem.X - FCamX) * Z;
@@ -2469,6 +2526,9 @@ begin
     glBindTexture(GL_TEXTURE_2D, 0);
     glDisable(GL_TEXTURE_2D);
   end;
+  {$ifdef PROFILE_RENDER_SCENE}
+  ProfLeave(pnRenderGlyph);
+  {$endif}
 end;
 
 procedure TSceneRenderer.RenderItem(AItem: TSceneItem);
@@ -2492,6 +2552,12 @@ var
   Item: TSceneItem;
   Margin: TReal;
 begin
+  {$ifdef PROFILE_RENDER_SCENE}
+  ProfEnter(pnRendererRender);
+  ProfSample(atRenderVertsCap, Length(FVerts));
+  ProfSample(atRenderScreenPtsCap, Length(FScreenPts));
+  ProfSample(atRenderTextureEntries, FScene.TextureCache.Count);
+  {$endif}
   FWidth := AWidth;
   FHeight := AHeight;
   FVertCount := 0;
@@ -2537,6 +2603,14 @@ begin
   end;
   Flush;
   glDisable(GL_TEXTURE_2D);
+  {$ifdef PROFILE_RENDER_SCENE}
+  ProfSample(atRenderVertsCap, Length(FVerts));
+  ProfSample(atRenderScreenPtsCap, Length(FScreenPts));
+  ProfSample(atRenderTextureEntries, FScene.TextureCache.Count);
+  {$endif}
+  {$ifdef PROFILE_RENDER_SCENE}
+  ProfLeave(pnRendererRender);
+  {$endif}
 end;
 
 initialization

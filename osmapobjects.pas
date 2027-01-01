@@ -113,6 +113,9 @@ type
     { Coordinates of node }
     Coord: TGeoPoint;
 
+    procedure AfterConstruction(); override;
+    destructor Destroy; override;
+
     procedure SetType(const AValue: TTypeInfo);
 
     function GetObjectFileRef(): TObjectFileRef; override;
@@ -202,6 +205,7 @@ type
     Rings: array of TMapAreaRing;
 
     procedure AfterConstruction(); override;
+    destructor Destroy; override;
     procedure Init();
 
     { Recalculate cached bounding box from outer rings }
@@ -270,6 +274,9 @@ type
     Nodes: TGeoPointArray;
     { Precomputed (cache) segment bounding boxes for optimisation }
     Segments: TSegmentGeoBoxArray;
+
+    procedure AfterConstruction(); override;
+    destructor Destroy; override;
 
     function GetObjectFileRef(): TObjectFileRef; override;
     function GetType(): TTypeInfo; override;
@@ -428,7 +435,56 @@ type
 
 implementation
 
-uses Math; // eliminate "end of source not found"
+uses Math, OsMapProfile; // eliminate "end of source not found"
+
+procedure TMapNode.AfterConstruction();
+begin
+  inherited AfterConstruction();
+  {$ifdef PROFILE_LOAD_PBF}
+  ProfObjCreated(okMapNode);
+  {$endif}
+end;
+
+destructor TMapNode.Destroy();
+begin
+  {$ifdef PROFILE_LOAD_PBF}
+  ProfObjDestroyed(okMapNode);
+  {$endif}
+  inherited Destroy();
+end;
+
+procedure TMapArea.AfterConstruction();
+begin
+  inherited AfterConstruction();
+  Init();
+  {$ifdef PROFILE_LOAD_PBF}
+  ProfObjCreated(okMapArea);
+  {$endif}
+end;
+
+destructor TMapArea.Destroy();
+begin
+  {$ifdef PROFILE_LOAD_PBF}
+  ProfObjDestroyed(okMapArea);
+  {$endif}
+  inherited Destroy();
+end;
+
+procedure TMapWay.AfterConstruction();
+begin
+  inherited AfterConstruction();
+  {$ifdef PROFILE_LOAD_PBF}
+  ProfObjCreated(okMapWay);
+  {$endif}
+end;
+
+destructor TMapWay.Destroy();
+begin
+  {$ifdef PROFILE_LOAD_PBF}
+  ProfObjDestroyed(okMapWay);
+  {$endif}
+  inherited Destroy();
+end;
 
 procedure ResetMapItemDrawOptions(var AValue: TMapItemDrawOptions);
 begin
@@ -650,12 +706,6 @@ begin
 end;
 
 { TMapArea }
-
-procedure TMapArea.AfterConstruction();
-begin
-  inherited AfterConstruction();
-  Init();
-end;
 
 procedure TMapArea.Init();
 begin

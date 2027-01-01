@@ -108,7 +108,7 @@ type
 
 implementation
 
-uses OsMapUtils, OsMapFiles;
+uses OsMapUtils, OsMapFiles, OsMapProfile;
 
 { TMapManager }
 
@@ -463,6 +463,10 @@ var
   TmpArea: TMapArea;
   TmpRing: TMapAreaRing;
 begin
+  {$ifdef PROFILE_LOAD_PBF}
+  ProfEnter(pnSortAreas);
+  ProfEnter(pnSortAreasRings);
+  {$endif}
   // sort rings inside areas
   for i := 0 to MapData.AreaList.Count-1 do
   begin
@@ -476,8 +480,14 @@ begin
     while nSwaps > 0 do
     begin
       nSwaps := 0;
+      {$ifdef PROFILE_LOAD_PBF}
+      ProfIter(pnSortAreasRings);
+      {$endif}
       for ii := 0 to nCount-2 do
       begin
+        {$ifdef PROFILE_LOAD_PBF}
+        ProfIter(pnSortAreasRings);
+        {$endif}
         if TmpArea.Rings[ii].Ring > TmpArea.Rings[ii+1].Ring then
         begin
           TmpRing := TmpArea.Rings[ii];
@@ -488,9 +498,15 @@ begin
       end;
     end;
   end;
+  {$ifdef PROFILE_LOAD_PBF}
+  ProfLeave(pnSortAreasRings);
+  {$endif}
 
   // sort areas
   MapData.AreaList.Sort(@CompareAreas);
+  {$ifdef PROFILE_LOAD_PBF}
+  ProfLeave(pnSortAreas);
+  {$endif}
 end;
 
 { TMapRenderThread }

@@ -97,8 +97,9 @@ type
     FWorkerPainter: TMapPainterOpenGL;
     FWorkerProjection: TMercatorProjection;
     FWorkerParams: TMapParameter;
-    FPreparedKeys: TStringList; // sorted set of delivered object keys (worker)
-    FSkippedKeys: TStringList;  // sorted set of examined keys with no content (worker)
+    FObjectState: array of Byte; // per-object state: none / prepared / skipped (worker)
+    FPreparedCount: Integer;
+    FSkippedCount: Integer;
     FWorkerStatus: string;
     FWorkerError: string;
 
@@ -117,11 +118,11 @@ type
     procedure WorkerResetEpoch;
     procedure WorkerInitLevel(ALevel: Integer; ADpi: TReal);
     function WorkerScan(const AReq: TBuilderRequest): Boolean;
-    procedure WorkerProcessArea(AArea: TMapArea; AOrderIndex: Integer;
+    procedure WorkerProcessArea(AArea: TMapArea; AOrderIndex, ASlot: Integer;
       const AReq: TBuilderRequest; const APrepBox, AKeepBox: TGeoBox);
-    procedure WorkerProcessWay(AWay: TMapWay;
+    procedure WorkerProcessWay(AWay: TMapWay; ASlot: Integer;
       const AReq: TBuilderRequest; const APrepBox, AKeepBox: TGeoBox);
-    procedure WorkerProcessNode(ANode: TMapNode;
+    procedure WorkerProcessNode(ANode: TMapNode; ASlot: Integer;
       const AReq: TBuilderRequest; const APrepBox, AKeepBox: TGeoBox);
     function WorkerPrepareArea(AArea: TMapArea;
       AOrderIndex: Integer): TPreparedObject;
@@ -153,6 +154,9 @@ type
     function RunLabelPass(APainter: TMapPainterOpenGL;
       AProjection: TProjection; AParameter: TMapParameter): Boolean;
     function GetStatusStr: string;
+    { True when worker scan is complete, all commands are committed and
+      the label pass has finished for the current view. }
+    function IsReady: Boolean;
 
     property Active: Boolean read FActive;
     property Epoch: Integer read FEpoch;
@@ -162,6 +166,13 @@ function RefKey(ARefType: TRefType; AOffset: TFileOffset): string; inline;
 function ViewRectToBox(AProjection: TProjection; AX, AY, AW, AH: TReal): TGeoBox;
 
 implementation
+
+uses OsMapProfile;
+
+const
+  ObjectStateNone = 0;
+  ObjectStatePrepared = 1;
+  ObjectStateSkipped = 2;
 
 function RefKey(ARefType: TRefType; AOffset: TFileOffset): string;
 begin
@@ -246,6 +257,9 @@ begin
     if not Req.Active then
       Continue;
 
+    {$ifdef PROFILE_BUILD_SCENE}
+    ProfEnter(pnWorkerActive);
+    {$endif}
     if LocalLevel <> Req.Level then
     begin
       try
@@ -258,13 +272,21 @@ begin
         begin
           FOwner.SetWorkerError(E.Message);
           Sleep(100);
+          {$ifdef PROFILE_BUILD_SCENE}
+          ProfLeave(pnWorkerActive);
+          {$endif}
           Continue;
         end;
       end;
     end;
 
     if ScanDone and (ScannedVersion = Req.Version) then
+    begin
+      {$ifdef PROFILE_BUILD_SCENE}
+      ProfLeave(pnWorkerActive);
+      {$endif}
       Continue;
+    end;
 
     ScannedVersion := Req.Version;
     try
@@ -278,6 +300,9 @@ begin
     end;
     if not ScanDone then
       ScannedVersion := -1;
+    {$ifdef PROFILE_BUILD_SCENE}
+    ProfLeave(pnWorkerActive);
+    {$endif}
   end;
 end;
 
@@ -322,14 +347,9 @@ begin
   FWorkerPainter := nil;
   FWorkerProjection := nil;
   FWorkerParams := nil;
-  FPreparedKeys := TStringList.Create;
-  FPreparedKeys.Sorted := True;
-  FPreparedKeys.CaseSensitive := True;
-  FPreparedKeys.Duplicates := dupError;
-  FSkippedKeys := TStringList.Create;
-  FSkippedKeys.Sorted := True;
-  FSkippedKeys.CaseSensitive := True;
-  FSkippedKeys.Duplicates := dupError;
+  FObjectState := nil;
+  FPreparedCount := 0;
+  FSkippedCount := 0;
   FWorkerStatus := 'Idle';
   FWorkerError := '';
 
@@ -348,8 +368,7 @@ begin
   FreeAndNil(FWorkerPainter);
   FreeAndNil(FWorkerParams);
   FreeAndNil(FWorkerProjection);
-  FreeAndNil(FPreparedKeys);
-  FreeAndNil(FSkippedKeys);
+  FObjectState := nil;
   FreeAndNil(FPassTextLabels);
   FreeAndNil(FPassContourLabels);
   FreeAndNil(FCommitted);
@@ -458,6 +477,9 @@ var
 begin
   if not Assigned(AObj) then
     Exit;
+  {$ifdef PROFILE_BUILD_SCENE}
+  ProfEnter(pnCommitObject);
+  {$endif}
   Scene := APainter.Scene;
 
   // replace previous committed instance of same object, if any
@@ -486,6 +508,9 @@ begin
   end;
 
   FCommitted.AddObject(AObj.Key, AObj);
+  {$ifdef PROFILE_BUILD_SCENE}
+  ProfLeave(pnCommitObject);
+  {$endif}
 end;
 
 procedure TObjectBuilder.RemoveCommitted(APainter: TMapPainterOpenGL;
@@ -495,6 +520,9 @@ var
   Idx: Integer;
   Obj: TPreparedObject;
 begin
+  {$ifdef PROFILE_BUILD_SCENE}
+  ProfEnter(pnRemoveCommitted);
+  {$endif}
   K := RefKey(ARef.RefType, ARef.Offset);
   Idx := FCommitted.IndexOf(K);
   if Idx >= 0 then
@@ -506,6 +534,9 @@ begin
   end
   else
     APainter.Scene.RemoveObject(ARef);
+  {$ifdef PROFILE_BUILD_SCENE}
+  ProfLeave(pnRemoveCommitted);
+  {$endif}
 end;
 
 procedure TObjectBuilder.StartBuild(ALevel: Integer; ADpi: TReal;
@@ -532,6 +563,14 @@ begin
     FLock.Leave;
   end;
   FWakeEvent.SetEvent;
+
+  {$ifdef PROFILE_BUILD_SCENE}
+  ProfSample(atBuildBuilderCommitted, FCommitted.Count);
+  ProfSample(atBuildBuilderCommandsUsed, FCommandCount);
+  ProfSample(atBuildBuilderCommandsCap, Length(FCommands));
+  ProfSample(atBuildPassTextLabels, FPassTextLabels.Count);
+  ProfSample(atBuildPassContourLabels, FPassContourLabels.Count);
+  {$endif}
 end;
 
 procedure TObjectBuilder.Suspend(AWaitIdle: Boolean);
@@ -605,18 +644,37 @@ var
   Cmds: array of TBuilderCommand;
   i: Integer;
   Cmd: TBuilderCommand;
+  CmdUsed, CmdCap: Integer;
 begin
+  {$ifdef PROFILE_BUILD_SCENE}
+  ProfEnter(pnProcessResults);
+  {$endif}
   Result := False;
+  CmdUsed := 0;
+  CmdCap := 0;
   FLock.Enter;
   try
     Cmds := FCommands;
+    {$ifdef PROFILE_BUILD_SCENE}
+    CmdUsed := FCommandCount;
+    CmdCap := Length(FCommands);
+    {$endif}
     FCommands := nil;
     FCommandCount := 0;
   finally
     FLock.Leave;
   end;
+  {$ifdef PROFILE_BUILD_SCENE}
+  ProfSample(atBuildBuilderCommandsUsed, CmdUsed);
+  ProfSample(atBuildBuilderCommandsCap, CmdCap);
+  {$endif}
   if Length(Cmds) = 0 then
+  begin
+    {$ifdef PROFILE_BUILD_SCENE}
+    ProfLeave(pnProcessResults);
+    {$endif}
     Exit;
+  end;
 
   for i := 0 to High(Cmds) do
   begin
@@ -642,6 +700,12 @@ begin
   end;
   if Result then
     FLabelsDirty := True;
+  {$ifdef PROFILE_BUILD_SCENE}
+  ProfSample(atBuildBuilderCommitted, FCommitted.Count);
+  {$endif}
+  {$ifdef PROFILE_BUILD_SCENE}
+  ProfLeave(pnProcessResults);
+  {$endif}
 end;
 
 function TObjectBuilder.RunLabelPass(APainter: TMapPainterOpenGL;
@@ -653,13 +717,26 @@ var
   Obj: TPreparedObject;
   VR: TDoubleRectangle;
 begin
+  {$ifdef PROFILE_BUILD_SCENE}
+  ProfEnter(pnRunLabelPass);
+  {$endif}
   Result := False;
   if (not FActive) or (not FViewValid) or (not FLabelsDirty) then
+  begin
+    {$ifdef PROFILE_BUILD_SCENE}
+    ProfLeave(pnRunLabelPass);
+    {$endif}
     Exit;
+  end;
   // throttle relayout during continuous panning; timer will finish it
   if (FLastLabelPassTime <> 0) and
      (GetTickCount64() - FLastLabelPassTime < 60) then
+  begin
+    {$ifdef PROFILE_BUILD_SCENE}
+    ProfLeave(pnRunLabelPass);
+    {$endif}
     Exit;
+  end;
   FLabelsDirty := False;
   FLastLabelPassTime := GetTickCount64();
 
@@ -685,10 +762,19 @@ begin
     end;
   end;
 
+  {$ifdef PROFILE_BUILD_SCENE}
+  ProfSample(atBuildBuilderCommitted, FCommitted.Count);
+  ProfSample(atBuildPassTextLabels, FPassTextLabels.Count);
+  ProfSample(atBuildPassContourLabels, FPassContourLabels.Count);
+  {$endif}
+
   VR.Init(FView.X, FView.Y, FView.Width, FView.Height);
   APainter.ApplyObjectLabels(AProjection, AParameter, FPassTextLabels,
     FPassContourLabels, VR);
   Result := True;
+  {$ifdef PROFILE_BUILD_SCENE}
+  ProfLeave(pnRunLabelPass);
+  {$endif}
 end;
 
 function TObjectBuilder.GetStatusStr: string;
@@ -711,20 +797,38 @@ begin
     Result := Result + ' [error: ' + Err + ']';
 end;
 
+function TObjectBuilder.IsReady: Boolean;
+begin
+  Result := False;
+  if (not FActive) or (not FViewValid) or FLabelsDirty then
+    Exit;
+  FLock.Enter;
+  try
+    Result := (FCommandCount = 0) and (FWorkerStatus = 'Up to date');
+  finally
+    FLock.Leave;
+  end;
+end;
+
 { --- Worker-thread methods --- }
 
 procedure TObjectBuilder.WorkerResetEpoch;
 begin
-  if Assigned(FPreparedKeys) then
-    FPreparedKeys.Clear;
-  if Assigned(FSkippedKeys) then
-    FSkippedKeys.Clear;
+  if Length(FObjectState) > 0 then
+    FillChar(FObjectState[0], Length(FObjectState), 0);
+  FPreparedCount := 0;
+  FSkippedCount := 0;
   SetWorkerError('');
   SetWorkerStatus('Idle');
 end;
 
 procedure TObjectBuilder.WorkerInitLevel(ALevel: Integer; ADpi: TReal);
+var
+  TotalCount: Integer;
 begin
+  {$ifdef PROFILE_BUILD_SCENE}
+  ProfEnter(pnWorkerInitLevel);
+  {$endif}
   if not Assigned(FWorkerPainter) then
     FWorkerPainter := TMapPainterOpenGL.Create(FStyleConfig);
   if not Assigned(FWorkerProjection) then
@@ -737,9 +841,22 @@ begin
   if not SetupWorldProjection(FWorkerProjection, ALevel, ADpi) then
     raise Exception.CreateFmt('Cannot setup world projection for level %d', [ALevel]);
   FWorkerPainter.PrepareBegin(FWorkerProjection, FWorkerParams);
-  FPreparedKeys.Clear;
-  FSkippedKeys.Clear;
+  TotalCount := FData.AreaList.Count + FData.PoiAreaList.Count +
+    FData.WayList.Count + FData.PoiWayList.Count +
+    FData.NodeList.Count + FData.PoiNodeList.Count;
+  SetLength(FObjectState, TotalCount);
+  if TotalCount > 0 then
+    FillChar(FObjectState[0], TotalCount, 0);
+  FPreparedCount := 0;
+  FSkippedCount := 0;
+  {$ifdef PROFILE_BUILD_SCENE}
+  ProfSample(atBuildWorkerPreparedKeys, FPreparedCount);
+  ProfSample(atBuildWorkerSkippedKeys, FSkippedCount);
+  {$endif}
   SetWorkerStatus(Format('Level %d', [ALevel]));
+  {$ifdef PROFILE_BUILD_SCENE}
+  ProfLeave(pnWorkerInitLevel);
+  {$endif}
 end;
 
 function TObjectBuilder.WorkerScan(const AReq: TBuilderRequest): Boolean;
@@ -747,164 +864,267 @@ var
   PrepBox, KeepBox: TGeoBox;
   Margin, KeepMargin: TReal;
   i, nAreas: Integer;
+  SlotPoiArea, SlotWay, SlotPoiWay, SlotNode, SlotPoiNode: Integer;
 begin
+  {$ifdef PROFILE_BUILD_SCENE}
+  ProfEnter(pnWorkerScan);
+  {$endif}
   Margin := Max(AReq.View.Width, AReq.View.Height) * 0.75;
-  if Margin < 256.0 then
-    Margin := 256.0;
-  KeepMargin := Margin * 2.0;
-  PrepBox := ViewRectToBox(FWorkerProjection, AReq.View.X - Margin,
-    AReq.View.Y - Margin, AReq.View.Width + 2 * Margin,
-    AReq.View.Height + 2 * Margin);
-  KeepBox := ViewRectToBox(FWorkerProjection, AReq.View.X - KeepMargin,
-    AReq.View.Y - KeepMargin, AReq.View.Width + 2 * KeepMargin,
-    AReq.View.Height + 2 * KeepMargin);
-  Result := True;
-  if not PrepBox.Valid then
-    Exit;
+    if Margin < 256.0 then
+      Margin := 256.0;
+    KeepMargin := Margin * 2.0;
+    PrepBox := ViewRectToBox(FWorkerProjection, AReq.View.X - Margin,
+      AReq.View.Y - Margin, AReq.View.Width + 2 * Margin,
+      AReq.View.Height + 2 * Margin);
+    KeepBox := ViewRectToBox(FWorkerProjection, AReq.View.X - KeepMargin,
+      AReq.View.Y - KeepMargin, AReq.View.Width + 2 * KeepMargin,
+      AReq.View.Height + 2 * KeepMargin);
+    Result := True;
+    if not PrepBox.Valid then
+    begin
+      {$ifdef PROFILE_BUILD_SCENE}
+      ProfLeave(pnWorkerScan);
+      {$endif}
+      Exit;
+    end;
 
-  SetWorkerStatus(Format('Scanning level %d', [AReq.Level]));
+    SetWorkerStatus(Format('Scanning level %d', [AReq.Level]));
 
-  // Areas
-  nAreas := FData.AreaList.Count;
-  for i := 0 to nAreas - 1 do
-  begin
-    if ((i and 7) = 0) and IsStale(AReq.Version, AReq.Epoch) then
-      Exit(False);
-    WorkerProcessArea(FData.AreaList[i], i, AReq, PrepBox, KeepBox);
-  end;
-  for i := 0 to FData.PoiAreaList.Count - 1 do
-  begin
-    if ((i and 7) = 0) and IsStale(AReq.Version, AReq.Epoch) then
-      Exit(False);
-    WorkerProcessArea(FData.PoiAreaList[i], nAreas + i, AReq, PrepBox, KeepBox);
-  end;
+    // Areas
+    nAreas := FData.AreaList.Count;
+    SlotPoiArea := nAreas;
+    SlotWay := SlotPoiArea + FData.PoiAreaList.Count;
+    SlotPoiWay := SlotWay + FData.WayList.Count;
+    SlotNode := SlotPoiWay + FData.PoiWayList.Count;
+    SlotPoiNode := SlotNode + FData.NodeList.Count;
+    {$ifdef PROFILE_BUILD_SCENE}
+    ProfIter(pnWorkerScan, nAreas + FData.PoiAreaList.Count +
+      FData.WayList.Count + FData.PoiWayList.Count +
+      FData.NodeList.Count + FData.PoiNodeList.Count);
+    {$endif}
+    for i := 0 to nAreas - 1 do
+    begin
+      if ((i and 7) = 0) and IsStale(AReq.Version, AReq.Epoch) then
+      begin
+        {$ifdef PROFILE_BUILD_SCENE}
+        ProfLeave(pnWorkerScan);
+        {$endif}
+        Exit(False);
+      end;
+      WorkerProcessArea(FData.AreaList[i], i, i, AReq, PrepBox, KeepBox);
+    end;
+    for i := 0 to FData.PoiAreaList.Count - 1 do
+    begin
+      if ((i and 7) = 0) and IsStale(AReq.Version, AReq.Epoch) then
+      begin
+        {$ifdef PROFILE_BUILD_SCENE}
+        ProfLeave(pnWorkerScan);
+        {$endif}
+        Exit(False);
+      end;
+      WorkerProcessArea(FData.PoiAreaList[i], nAreas + i, SlotPoiArea + i,
+        AReq, PrepBox, KeepBox);
+    end;
 
-  // Ways
-  for i := 0 to FData.WayList.Count - 1 do
-  begin
-    if ((i and 7) = 0) and IsStale(AReq.Version, AReq.Epoch) then
-      Exit(False);
-    WorkerProcessWay(FData.WayList[i], AReq, PrepBox, KeepBox);
-  end;
-  for i := 0 to FData.PoiWayList.Count - 1 do
-  begin
-    if ((i and 7) = 0) and IsStale(AReq.Version, AReq.Epoch) then
-      Exit(False);
-    WorkerProcessWay(FData.PoiWayList[i], AReq, PrepBox, KeepBox);
-  end;
+    // Ways
+    for i := 0 to FData.WayList.Count - 1 do
+    begin
+      if ((i and 7) = 0) and IsStale(AReq.Version, AReq.Epoch) then
+      begin
+        {$ifdef PROFILE_BUILD_SCENE}
+        ProfLeave(pnWorkerScan);
+        {$endif}
+        Exit(False);
+      end;
+      WorkerProcessWay(FData.WayList[i], SlotWay + i, AReq, PrepBox, KeepBox);
+    end;
+    for i := 0 to FData.PoiWayList.Count - 1 do
+    begin
+      if ((i and 7) = 0) and IsStale(AReq.Version, AReq.Epoch) then
+      begin
+        {$ifdef PROFILE_BUILD_SCENE}
+        ProfLeave(pnWorkerScan);
+        {$endif}
+        Exit(False);
+      end;
+      WorkerProcessWay(FData.PoiWayList[i], SlotPoiWay + i, AReq, PrepBox, KeepBox);
+    end;
 
-  // Nodes (point objects)
-  for i := 0 to FData.NodeList.Count - 1 do
-  begin
-    if ((i and 31) = 0) and IsStale(AReq.Version, AReq.Epoch) then
-      Exit(False);
-    WorkerProcessNode(FData.NodeList[i], AReq, PrepBox, KeepBox);
-  end;
-  for i := 0 to FData.PoiNodeList.Count - 1 do
-  begin
-    if ((i and 31) = 0) and IsStale(AReq.Version, AReq.Epoch) then
-      Exit(False);
-    WorkerProcessNode(FData.PoiNodeList[i], AReq, PrepBox, KeepBox);
-  end;
+    // Nodes (point objects)
+    for i := 0 to FData.NodeList.Count - 1 do
+    begin
+      if ((i and 31) = 0) and IsStale(AReq.Version, AReq.Epoch) then
+      begin
+        {$ifdef PROFILE_BUILD_SCENE}
+        ProfLeave(pnWorkerScan);
+        {$endif}
+        Exit(False);
+      end;
+      WorkerProcessNode(FData.NodeList[i], SlotNode + i, AReq, PrepBox, KeepBox);
+    end;
+    for i := 0 to FData.PoiNodeList.Count - 1 do
+    begin
+      if ((i and 31) = 0) and IsStale(AReq.Version, AReq.Epoch) then
+      begin
+        {$ifdef PROFILE_BUILD_SCENE}
+        ProfLeave(pnWorkerScan);
+        {$endif}
+        Exit(False);
+      end;
+      WorkerProcessNode(FData.PoiNodeList[i], SlotPoiNode + i, AReq, PrepBox, KeepBox);
+    end;
 
-  SetWorkerStatus('Up to date');
-  Result := True;
+    {$ifdef PROFILE_BUILD_SCENE}
+    ProfSample(atBuildWorkerPreparedKeys, FPreparedCount);
+    ProfSample(atBuildWorkerSkippedKeys, FSkippedCount);
+    {$endif}
+    SetWorkerStatus('Up to date');
+    Result := True;
+    {$ifdef PROFILE_BUILD_SCENE}
+    ProfLeave(pnWorkerScan);
+    {$endif}
 end;
 
-procedure TObjectBuilder.WorkerProcessArea(AArea: TMapArea; AOrderIndex: Integer;
-  const AReq: TBuilderRequest; const APrepBox, AKeepBox: TGeoBox);
+procedure TObjectBuilder.WorkerProcessArea(AArea: TMapArea;
+  AOrderIndex, ASlot: Integer; const AReq: TBuilderRequest;
+  const APrepBox, AKeepBox: TGeoBox);
 var
   B: TGeoBox;
-  K: string;
   O: TPreparedObject;
 begin
   if not Assigned(AArea) then
     Exit;
+  {$ifdef PROFILE_BUILD_SCENE}
+  ProfEnter(pnWorkerProcessArea);
+  {$endif}
   B := AArea.GetBoundingBox();
-  K := RefKey(refArea, AArea.FileOffset);
   if B.Valid and B.IsIntersects(APrepBox) then
   begin
-    if (FPreparedKeys.IndexOf(K) < 0) and (FSkippedKeys.IndexOf(K) < 0) then
+    if FObjectState[ASlot] = ObjectStateNone then
     begin
       O := WorkerPrepareArea(AArea, AOrderIndex);
       if Assigned(O) then
       begin
         if WorkerDeliver(O, AReq) then
-          FPreparedKeys.Add(K);
+        begin
+          FObjectState[ASlot] := ObjectStatePrepared;
+          Inc(FPreparedCount);
+        end;
       end
       else
+      begin
         // nothing visible for this object at current level
-        FSkippedKeys.Add(K);
+        FObjectState[ASlot] := ObjectStateSkipped;
+        Inc(FSkippedCount);
+      end;
     end;
   end
   else if (not B.IsIntersects(AKeepBox)) then
   begin
-    if FPreparedKeys.IndexOf(K) >= 0 then
-      WorkerEvict(AArea.GetObjectFileRef(), AReq.Epoch)
-    else if FSkippedKeys.IndexOf(K) >= 0 then
-      FSkippedKeys.Delete(FSkippedKeys.IndexOf(K));
+    case FObjectState[ASlot] of
+      ObjectStatePrepared:
+      begin
+        FObjectState[ASlot] := ObjectStateNone;
+        Dec(FPreparedCount);
+        WorkerEvict(AArea.GetObjectFileRef(), AReq.Epoch);
+      end;
+      ObjectStateSkipped:
+      begin
+        FObjectState[ASlot] := ObjectStateNone;
+        Dec(FSkippedCount);
+      end;
+    end;
   end;
+  {$ifdef PROFILE_BUILD_SCENE}
+  ProfLeave(pnWorkerProcessArea);
+  {$endif}
 end;
 
-procedure TObjectBuilder.WorkerProcessWay(AWay: TMapWay;
+procedure TObjectBuilder.WorkerProcessWay(AWay: TMapWay; ASlot: Integer;
   const AReq: TBuilderRequest; const APrepBox, AKeepBox: TGeoBox);
 var
   B: TGeoBox;
-  K: string;
   O: TPreparedObject;
 begin
   if not Assigned(AWay) then
     Exit;
+  {$ifdef PROFILE_BUILD_SCENE}
+  ProfEnter(pnWorkerProcessWay);
+  {$endif}
   B := AWay.GetBoundingBox();
-  K := RefKey(refWay, AWay.FileOffset);
   if B.Valid and B.IsIntersects(APrepBox) then
   begin
-    if (FPreparedKeys.IndexOf(K) < 0) and (FSkippedKeys.IndexOf(K) < 0) then
+    if FObjectState[ASlot] = ObjectStateNone then
     begin
       O := WorkerPrepareWay(AWay);
       if Assigned(O) then
       begin
         if WorkerDeliver(O, AReq) then
-          FPreparedKeys.Add(K);
+        begin
+          FObjectState[ASlot] := ObjectStatePrepared;
+          Inc(FPreparedCount);
+        end;
       end
       else
+      begin
         // nothing visible for this object at current level
-        FSkippedKeys.Add(K);
+        FObjectState[ASlot] := ObjectStateSkipped;
+        Inc(FSkippedCount);
+      end;
     end;
   end
   else if (not B.IsIntersects(AKeepBox)) then
   begin
-    if FPreparedKeys.IndexOf(K) >= 0 then
-      WorkerEvict(AWay.GetObjectFileRef(), AReq.Epoch)
-    else if FSkippedKeys.IndexOf(K) >= 0 then
-      FSkippedKeys.Delete(FSkippedKeys.IndexOf(K));
+    case FObjectState[ASlot] of
+      ObjectStatePrepared:
+        begin
+          FObjectState[ASlot] := ObjectStateNone;
+          Dec(FPreparedCount);
+          WorkerEvict(AWay.GetObjectFileRef(), AReq.Epoch);
+        end;
+      ObjectStateSkipped:
+        begin
+          FObjectState[ASlot] := ObjectStateNone;
+          Dec(FSkippedCount);
+        end;
+    end;
   end;
+  {$ifdef PROFILE_BUILD_SCENE}
+  ProfLeave(pnWorkerProcessWay);
+  {$endif}
 end;
 
-procedure TObjectBuilder.WorkerProcessNode(ANode: TMapNode;
+procedure TObjectBuilder.WorkerProcessNode(ANode: TMapNode; ASlot: Integer;
   const AReq: TBuilderRequest; const APrepBox, AKeepBox: TGeoBox);
 var
   InPrep, InKeep: Boolean;
-  K: string;
   O: TPreparedObject;
 begin
   if not Assigned(ANode) then
     Exit;
+  {$ifdef PROFILE_BUILD_SCENE}
+  ProfEnter(pnWorkerProcessNode);
+  {$endif}
   InPrep := APrepBox.IsIncludes(ANode.Coord);
-  K := RefKey(refNode, ANode.FileOffset);
   if InPrep then
   begin
-    if (FPreparedKeys.IndexOf(K) < 0) and (FSkippedKeys.IndexOf(K) < 0) then
+    if FObjectState[ASlot] = ObjectStateNone then
     begin
       O := WorkerPrepareNode(ANode);
       if Assigned(O) then
       begin
         if WorkerDeliver(O, AReq) then
-          FPreparedKeys.Add(K);
+        begin
+          FObjectState[ASlot] := ObjectStatePrepared;
+          Inc(FPreparedCount);
+        end;
       end
       else
+      begin
         // node has no visible labels at current level
-        FSkippedKeys.Add(K);
+        FObjectState[ASlot] := ObjectStateSkipped;
+        Inc(FSkippedCount);
+      end;
     end;
   end
   else
@@ -912,12 +1132,24 @@ begin
     InKeep := AKeepBox.IsIncludes(ANode.Coord);
     if (not InKeep) then
     begin
-      if FPreparedKeys.IndexOf(K) >= 0 then
-        WorkerEvict(ANode.GetObjectFileRef(), AReq.Epoch)
-      else if FSkippedKeys.IndexOf(K) >= 0 then
-        FSkippedKeys.Delete(FSkippedKeys.IndexOf(K));
+      case FObjectState[ASlot] of
+        ObjectStatePrepared:
+          begin
+            FObjectState[ASlot] := ObjectStateNone;
+            Dec(FPreparedCount);
+            WorkerEvict(ANode.GetObjectFileRef(), AReq.Epoch);
+          end;
+        ObjectStateSkipped:
+          begin
+            FObjectState[ASlot] := ObjectStateNone;
+            Dec(FSkippedCount);
+          end;
+      end;
     end;
   end;
+  {$ifdef PROFILE_BUILD_SCENE}
+  ProfLeave(pnWorkerProcessNode);
+  {$endif}
 end;
 
 function TObjectBuilder.WorkerPrepareArea(AArea: TMapArea;
@@ -926,6 +1158,9 @@ var
   Ref: TObjectFileRef;
 begin
   Result := nil;
+  {$ifdef PROFILE_BUILD_SCENE}
+  ProfEnter(pnWorkerPrepareArea);
+  {$endif}
   Ref := AArea.GetObjectFileRef();
   FWorkerPainter.ObjectBegin(pokArea, Ref);
   try
@@ -940,6 +1175,9 @@ begin
     if not Result.HasContent then
       FreeAndNil(Result);
   end;
+  {$ifdef PROFILE_BUILD_SCENE}
+  ProfLeave(pnWorkerPrepareArea);
+  {$endif}
 end;
 
 function TObjectBuilder.WorkerPrepareWay(AWay: TMapWay): TPreparedObject;
@@ -947,6 +1185,9 @@ var
   Ref: TObjectFileRef;
 begin
   Result := nil;
+  {$ifdef PROFILE_BUILD_SCENE}
+  ProfEnter(pnWorkerPrepareWay);
+  {$endif}
   Ref := AWay.GetObjectFileRef();
   FWorkerPainter.ObjectBegin(pokWay, Ref);
   try
@@ -960,6 +1201,9 @@ begin
     if not Result.HasContent then
       FreeAndNil(Result);
   end;
+  {$ifdef PROFILE_BUILD_SCENE}
+  ProfLeave(pnWorkerPrepareWay);
+  {$endif}
 end;
 
 function TObjectBuilder.WorkerPrepareNode(ANode: TMapNode): TPreparedObject;
@@ -967,6 +1211,9 @@ var
   Ref: TObjectFileRef;
 begin
   Result := nil;
+  {$ifdef PROFILE_BUILD_SCENE}
+  ProfEnter(pnWorkerPrepareNode);
+  {$endif}
   Ref := ANode.GetObjectFileRef();
   FWorkerPainter.ObjectBegin(pokNode, Ref);
   try
@@ -980,6 +1227,9 @@ begin
     if not Result.HasContent then
       FreeAndNil(Result);
   end;
+  {$ifdef PROFILE_BUILD_SCENE}
+  ProfLeave(pnWorkerPrepareNode);
+  {$endif}
 end;
 
 function TObjectBuilder.WorkerDeliver(AObj: TPreparedObject;
@@ -988,6 +1238,9 @@ var
   Cmd: TBuilderCommand;
 begin
   Result := False;
+  {$ifdef PROFILE_BUILD_SCENE}
+  ProfEnter(pnWorkerDeliver);
+  {$endif}
   Cmd.Kind := bckAddObject;
   Cmd.Epoch := AReq.Epoch;
   Cmd.Obj := AObj;
@@ -1004,18 +1257,15 @@ begin
   end;
   if not Result then
     AObj.Free;
+  {$ifdef PROFILE_BUILD_SCENE}
+  ProfLeave(pnWorkerDeliver);
+  {$endif}
 end;
 
 procedure TObjectBuilder.WorkerEvict(const ARef: TObjectFileRef; AEpoch: Integer);
 var
-  K: string;
-  Idx: Integer;
   Cmd: TBuilderCommand;
 begin
-  K := RefKey(ARef.RefType, ARef.Offset);
-  Idx := FPreparedKeys.IndexOf(K);
-  if Idx >= 0 then
-    FPreparedKeys.Delete(Idx);
   Cmd.Kind := bckRemoveObject;
   Cmd.Epoch := AEpoch;
   Cmd.Obj := nil;

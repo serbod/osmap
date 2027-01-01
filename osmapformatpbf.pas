@@ -161,6 +161,7 @@ type
     procedure ProcessRelations(const ABlock: TPbfPrimitiveBlock);
     procedure EmitPendingWays;
     procedure EmitPendingRelations;
+    procedure ProfileArrays;
     function TagsAsStr(const ABlock: TPbfPrimitiveBlock; const ATags: TPbfTagArray): string;
 
     // True if first and last point in way is equal
@@ -177,6 +178,8 @@ type
 function ImportFromPbfFile(AManager: TMapManager; const AFileName: string): Boolean;
 
 implementation
+
+uses OsMapProfile;
 
 const
   PBF_INVALID_TAG_SLICE = -1;
@@ -329,9 +332,15 @@ function ImportFromPbfFile(AManager: TMapManager; const AFileName: string): Bool
 var
   Importer: TPbfFileImporter;
 begin
+  {$ifdef PROFILE_LOAD_PBF}
+  ProfEnter(pnImport);
+  {$endif}
   Importer.Init(AManager);
   Result := Importer.Import(AManager, AFileName);
   Importer.Done;
+  {$ifdef PROFILE_LOAD_PBF}
+  ProfLeave(pnImport);
+  {$endif}
 end;
 
 { TPbfStringInterner }
@@ -483,6 +492,10 @@ end;
 
 procedure TPbfFileImporter.Done;
 begin
+  {$ifdef PROFILE_LOAD_PBF}
+  ProfEnter(pnDone);
+  ProfileArrays;
+  {$endif}
   SetLength(FTagPool, 0);
   FTagPoolCount := 0;
 
@@ -501,8 +514,36 @@ begin
 
   SetLength(FRelations, 0);
   FRelationCount := 0;
+  {$ifdef PROFILE_LOAD_PBF}
+  ProfileArrays;
+  {$endif}
   {$ifdef DEBUG}
   sfw.Term();
+  {$endif}
+  {$ifdef PROFILE_LOAD_PBF}
+  ProfLeave(pnDone);
+  {$endif}
+end;
+
+procedure TPbfFileImporter.ProfileArrays;
+begin
+  {$ifdef PROFILE_LOAD_PBF}
+  ProfSample(atLoadFNodesUsed, FNodeCount);
+  ProfSample(atLoadFNodesCap, Length(FNodes));
+  ProfSample(atLoadNodeIndexCount, FNodeIndex.Count);
+  ProfSample(atLoadNodeIndexCap, Length(FNodeIndex.FKeys));
+  ProfSample(atLoadFWaysUsed, FWayCount);
+  ProfSample(atLoadFWaysCap, Length(FWays));
+  ProfSample(atLoadWayIndexCount, FWayIndex.Count);
+  ProfSample(atLoadWayIndexCap, Length(FWayIndex.FKeys));
+  ProfSample(atLoadFRelationsUsed, FRelationCount);
+  ProfSample(atLoadFRelationsCap, Length(FRelations));
+  ProfSample(atLoadFTagPoolUsed, FTagPoolCount);
+  ProfSample(atLoadFTagPoolCap, Length(FTagPool));
+  ProfSample(atLoadWayRefPoolUsed, FWayRefNodeIdxCount);
+  ProfSample(atLoadWayRefPoolCap, Length(FWayRefNodeIdxPool));
+  ProfSample(atLoadStringCount, FStringInterner.Count);
+  ProfSample(atLoadStringCap, Length(FStringInterner.FIds));
   {$endif}
 end;
 
@@ -1072,8 +1113,17 @@ var
   relRec: TPbfRelationRec;
   src: TPbfRelation;
 begin
+  {$ifdef PROFILE_LOAD_PBF}
+  ProfEnter(pnProcessRelations);
+  ProfIter(pnProcessRelations, Length(ABlock.Relations));
+  {$endif}
   if Length(ABlock.Relations) = 0 then
+  begin
+    {$ifdef PROFILE_LOAD_PBF}
+    ProfLeave(pnProcessRelations);
+    {$endif}
     Exit;
+  end;
 
   n := Length(ABlock.Relations);
   if (FRelationCount + n) > Length(FRelations) then
@@ -1139,6 +1189,9 @@ begin
     FRelations[FRelationCount] := relRec;
     Inc(FRelationCount);
   end;
+  {$ifdef PROFILE_LOAD_PBF}
+  ProfLeave(pnProcessRelations);
+  {$endif}
 end;
 
 procedure TPbfFileImporter.EmitPendingWays;
@@ -1155,6 +1208,10 @@ var
   ii: Integer;
   {$endif}
 begin
+  {$ifdef PROFILE_LOAD_PBF}
+  ProfEnter(pnEmitPendingWays);
+  ProfIter(pnEmitPendingWays, FWayCount);
+  {$endif}
   for i := 0 to FWayCount - 1 do
   begin
     w := FWays[i];
@@ -1218,6 +1275,10 @@ begin
       begin
         MapArea.UpdateBoundingBox();
         FManager.MapData.AreaList.Add(MapArea);
+        {$ifdef PROFILE_LOAD_PBF}
+        ProfGeomAdd(gkLoadAreaRings);
+        ProfGeomAdd(gkLoadAreaPoints, Length(MapArea.Rings[0].Nodes));
+        {$endif}
         {$ifdef DEBUG_AREAS}
         s := '';
         for ii := 0 to MapArea.Rings[0].FeatureValueBuffer.FeatureCount-1 do
@@ -1252,11 +1313,17 @@ begin
       begin
         MapWay.UpdateBoundingBox();
         FManager.MapData.WayList.Add(MapWay);
+        {$ifdef PROFILE_LOAD_PBF}
+        ProfGeomAdd(gkLoadWayPoints, Length(MapWay.Nodes));
+        {$endif}
       end
       else
         MapWay.Free;
     end;
   end;
+  {$ifdef PROFILE_LOAD_PBF}
+  ProfLeave(pnEmitPendingWays);
+  {$endif}
 end;
 
 procedure TPbfFileImporter.EmitPendingRelations;
@@ -1287,6 +1354,10 @@ begin
   SetLength(SegRoleOuter, 0);
   SetLength(SegWayIndex, 0);
 
+  {$ifdef PROFILE_LOAD_PBF}
+  ProfEnter(pnEmitPendingRelations);
+  ProfIter(pnEmitPendingRelations, FRelationCount);
+  {$endif}
   for r := 0 to FRelationCount - 1 do
   begin
     rel := FRelations[r];
@@ -1384,6 +1455,9 @@ begin
           SetLength(SegRoleOuter, segCount * 2);
           SetLength(SegWayIndex, segCount * 2);
         end;
+        {$ifdef PROFILE_LOAD_PBF}
+        ProfSample(atLoadSegRefCap, Length(SegRefFirst));
+        {$endif}
       end;
 
       SegRefFirst[segCount] := w.RefFirst;
@@ -1421,12 +1495,21 @@ begin
         Continue;
 
       // start a new ring from segment i
+      {$ifdef PROFILE_LOAD_PBF}
+      ProfEnter(pnEmitPendingRelationsStitch);
+      ProfIter(pnEmitPendingRelationsStitch);
+      {$endif}
       SetLength(RingCoords, 0);
       AppendNodeRefsAsCoords(RingCoords, FWayRefNodeIdxPool, SegRefFirst[i], SegRefCount[i], False, False);
       SegUsed[i] := True;
       IsOuter := SegRoleOuter[i];
       if Length(RingCoords) = 0 then
+      begin
+        {$ifdef PROFILE_LOAD_PBF}
+        ProfLeave(pnEmitPendingRelationsStitch);
+        {$endif}
         Continue;
+      end;
       StartPt := RingCoords[0];
       EndPt := RingCoords[High(RingCoords)];
       MemberWayIdx := SegWayIndex[i];
@@ -1467,6 +1550,10 @@ begin
         if not IsFound then
           Break;
       end;
+      {$ifdef PROFILE_LOAD_PBF}
+      ProfLeave(pnEmitPendingRelationsStitch);
+      ProfSample(atLoadRingCoordsCap, Length(RingCoords));
+      {$endif}
 
       if (Length(RingCoords) < 4) or (not CoordsEqual(RingCoords[0], RingCoords[High(RingCoords)])) then
         Continue;
@@ -1488,6 +1575,10 @@ begin
       {$endif}
       Inc(ringCount);
       IsAnyRing := True;
+      {$ifdef PROFILE_LOAD_PBF}
+      ProfGeomAdd(gkLoadAreaRings);
+      ProfGeomAdd(gkLoadAreaPoints, Length(RingCoords));
+      {$endif}
     end;
 
     if (not IsAnyRing) or (ringCount = 0) then
@@ -1520,6 +1611,11 @@ begin
     MapArea.UpdateBoundingBox();
     FManager.MapData.AreaList.Add(MapArea);
   end;
+  {$ifdef PROFILE_LOAD_PBF}
+  ProfSample(atLoadSegRefCap, Length(SegRefFirst));
+  ProfSample(atLoadRingCoordsCap, Length(RingCoords));
+  ProfLeave(pnEmitPendingRelations);
+  {$endif}
 end;
 
 procedure TPbfFileImporter.ProcessNodes(const ABlock: TPbfPrimitiveBlock);
@@ -1532,6 +1628,10 @@ var
   HasUsefulTags: Boolean;
   TagSlice: TPbfTagSlice;
 begin
+  {$ifdef PROFILE_LOAD_PBF}
+  ProfEnter(pnProcessNodes);
+  ProfIter(pnProcessNodes, Length(ABlock.Nodes));
+  {$endif}
   for i := 0 to Length(ABlock.Nodes) - 1 do
   begin
     PbfNode := ABlock.Nodes[i];
@@ -1578,6 +1678,9 @@ begin
     ApplyCommonTags(TagSlice, MapNode.FeatureValueBuffer);
     FManager.MapData.NodeList.Add(MapNode);
   end;
+  {$ifdef PROFILE_LOAD_PBF}
+  ProfLeave(pnProcessNodes);
+  {$endif}
 end;
 
 procedure TPbfFileImporter.ProcessWays(const ABlock: TPbfPrimitiveBlock);
@@ -1588,6 +1691,10 @@ var
   IsOk: Boolean;
   TagSlice: TPbfTagSlice;
 begin
+  {$ifdef PROFILE_LOAD_PBF}
+  ProfEnter(pnProcessWays);
+  ProfIter(pnProcessWays, Length(ABlock.Ways));
+  {$endif}
   for i := 0 to Length(ABlock.Ways) - 1 do
   begin
     w := ABlock.Ways[i];
@@ -1641,6 +1748,9 @@ begin
 
     AddWay(w.Id, RefNodeIdx, RefCount, TagSlice.First, TagSlice.Count);
   end;
+  {$ifdef PROFILE_LOAD_PBF}
+  ProfLeave(pnProcessWays);
+  {$endif}
 end;
 
 procedure TPbfFileImporter.ProcessPrimitiveBlock(const ABlock: TPbfPrimitiveBlock);
@@ -1656,12 +1766,18 @@ begin
     ));
   {$endif}
 
+  {$ifdef PROFILE_LOAD_PBF}
+  ProfEnter(pnProcessPrimitiveBlock);
+  {$endif}
   // First pass in block: nodes (fill node-id -> node index and store compact node recs)
   ProcessNodes(ABlock);
   // Second pass: ways (resolve refs via node index, store compact way recs)
   ProcessWays(ABlock);
   // Collect relations for post-pass (after all ways from all blocks are known)
   ProcessRelations(ABlock);
+  {$ifdef PROFILE_LOAD_PBF}
+  ProfLeave(pnProcessPrimitiveBlock);
+  {$endif}
 end;
 
 function TPbfFileImporter.Import(AManager: TMapManager; const AFileName: string): Boolean;
@@ -1682,8 +1798,25 @@ begin
     Reader := TPbfBlobReader.Create(FS, True);
     try
       BlockType := '';
-      while Reader.NextBlock(BlockType, Data) do
+      {$ifdef PROFILE_LOAD_PBF}
+      ProfEnter(pnReadParseBlocks);
+      {$endif}
+      while True do
       begin
+        {$ifdef PROFILE_LOAD_PBF}
+        ProfEnter(pnNextBlock);
+        {$endif}
+        if not Reader.NextBlock(BlockType, Data) then
+        begin
+          {$ifdef PROFILE_LOAD_PBF}
+          ProfLeave(pnNextBlock);
+          {$endif}
+          Break;
+        end;
+        {$ifdef PROFILE_LOAD_PBF}
+        ProfLeave(pnNextBlock);
+        ProfIter(pnReadParseBlocks);
+        {$endif}
         if BlockType = 'OSMData' then
         begin
           Block := ParsePrimitiveBlock(Data);
@@ -1694,7 +1827,13 @@ begin
         begin
           // skip header
         end;
+        {$ifdef PROFILE_LOAD_PBF}
+        ProfileArrays;
+        {$endif}
       end;
+      {$ifdef PROFILE_LOAD_PBF}
+      ProfLeave(pnReadParseBlocks);
+      {$endif}
 
       // truncate unused array items
       SetLength(FRelations, FRelationCount);
@@ -1702,10 +1841,16 @@ begin
       SetLength(FWayRefNodeIdxPool, FWayRefNodeIdxCount);
       SetLength(FNodes, FNodeCount);
       SetLength(FTagPool, FTagPoolCount);
+      {$ifdef PROFILE_LOAD_PBF}
+      ProfileArrays;
+      {$endif}
 
       // Assemble multipolygon/boundary relations and emit remaining ways/areas.
       EmitPendingRelations();
       EmitPendingWays();
+      {$ifdef PROFILE_LOAD_PBF}
+      ProfileArrays;
+      {$endif}
 
       Result := True;
     finally

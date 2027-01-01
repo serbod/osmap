@@ -136,8 +136,6 @@
           <Linking>
             <Debugging>
               <GenerateDebugInfo Value="False"/>
-              <RunWithoutDebug Value="True"/>
-              <DebugInfoType Value="dsDwarf3"/>
             </Debugging>
             <LinkSmart Value="True"/>
             <Options>
@@ -150,9 +148,6 @@
             <Verbosity>
               <ShowLineNum Value="True"/>
             </Verbosity>
-            <OtherDefines Count="1">
-              <Define0 Value="DEBUG"/>
-            </OtherDefines>
           </Other>
         </CompilerOptions>
       </Item>
@@ -307,7 +302,20 @@
         <IsPartOfProject Value="True"/>
       </Unit>
       <Unit>
+        <Filename Value="OsMapEarCut.pas"/>
+        <IsPartOfProject Value="True"/>
+        <UnitName Value="OsMapEarCut"/>
+      </Unit>
+      <Unit>
         <Filename Value="OsMapPainterOpenGL.pas"/>
+        <IsPartOfProject Value="True"/>
+      </Unit>
+      <Unit>
+        <Filename Value="OsMapObjectBuilder.pas"/>
+        <IsPartOfProject Value="True"/>
+      </Unit>
+      <Unit>
+        <Filename Value="OsMapProfile.pas"/>
         <IsPartOfProject Value="True"/>
       </Unit>
       <Unit>

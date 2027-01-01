@@ -12,7 +12,7 @@ uses
   OsMapUtils, OsMapObjFeatures, OsMapStyleConfig, OsMapLabels, OsMapTransform,
   OsMapPainterAgg, OsMapProjection, OsMapManager, OsMapFormatMp, OsMapFormatPbf, OsMapPbfReader,
   OsMapDataFiles, PainterAggForm, PainterBgraForm, OsMapSceneOpenGL,
-  OsMapPainterOpenGL, PainterOpenGLForm;
+  OsMapPainterOpenGL, PainterOpenGLForm, OsMapProfile;
 
 {$R *.res}
 

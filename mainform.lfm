@@ -6,7 +6,7 @@ object Form1: TForm1
   Caption = 'Form1'
   ClientHeight = 483
   ClientWidth = 586
-  LCLVersion = '5.0.1.0'
+  LCLVersion = '5.0.2.0'
   OnCreate = FormCreate
   OnDestroy = FormDestroy
   object panBottom: TPanel

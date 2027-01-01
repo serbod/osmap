@@ -7,7 +7,8 @@ interface
 uses
   Classes, SysUtils, Forms, Controls, Graphics, Dialogs, Menus, Math,
   OpenGLContext,
-  OsMapTypes, OsMapGeometry, OsMapStyles, OsMapManager, OsMapSceneOpenGL, Types;
+  OsMapTypes, OsMapGeometry, OsMapStyles, OsMapManager, OsMapSceneOpenGL, Types,
+  OsMapProfile;
 
 type
 
@@ -228,13 +229,33 @@ begin
 end;
 
 procedure TFormPainterOpenGL.OpenGLControl1Paint(Sender: TObject);
+{$if defined(PROFILE_BUILD_SCENE) or defined(PROFILE_RENDER_SCENE)}
+var
+  ProfRenderStarted: Boolean;
+{$endif}
 begin
   // commit background-built objects and relayout labels for current view
   if Assigned(FScene) then
     Form1.ProcessBuilder();
+  {$if defined(PROFILE_BUILD_SCENE) or defined(PROFILE_RENDER_SCENE)}
+  ProfRenderStarted := False;
+  if Assigned(FScene) then
+    ProfBeginRenderIfReady(Form1.BuilderIsReady(), ProfRenderStarted);
+  {$endif}
   if Assigned(FScene) then
     FScene.Render(OpenGLControl1.Width, OpenGLControl1.Height);
+  {$ifdef PROFILE_RENDER_SCENE}
+  if ProfRenderStarted then
+    ProfEnter(pnSwapBuffers);
+  {$endif}
   OpenGLControl1.SwapBuffers;
+  {$ifdef PROFILE_RENDER_SCENE}
+  if ProfRenderStarted then
+  begin
+    ProfLeave(pnSwapBuffers);
+    ProfEndRender;
+  end;
+  {$endif}
 end;
 
 procedure TFormPainterOpenGL.OpenGLControl1Resize(Sender: TObject);
