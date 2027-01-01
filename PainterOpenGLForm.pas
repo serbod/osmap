@@ -229,6 +229,9 @@ end;
 
 procedure TFormPainterOpenGL.OpenGLControl1Paint(Sender: TObject);
 begin
+  // commit background-built objects and relayout labels for current view
+  if Assigned(FScene) then
+    Form1.ProcessBuilder();
   if Assigned(FScene) then
     FScene.Render(OpenGLControl1.Width, OpenGLControl1.Height);
   OpenGLControl1.SwapBuffers;

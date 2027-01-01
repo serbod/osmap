@@ -21,7 +21,7 @@ uses
   , OsMapPainterBGRA, PainterBgraForm
   {$endif}
   {$ifdef OpenGLPainter}
-  , OsMapPainterOpenGL, PainterOpenGLForm
+  , OsMapPainterOpenGL, PainterOpenGLForm, OsMapObjectBuilder
   {$endif}
   ;
 
@@ -61,6 +61,7 @@ type
     procedure btnStartClick(Sender: TObject);
     procedure btnTestClick(Sender: TObject);
     procedure FormCreate(Sender: TObject);
+    procedure FormDestroy(Sender: TObject);
     procedure FormMouseWheel(Sender: TObject; Shift: TShiftState;
       WheelDelta: Integer; MousePos: TPoint; var Handled: Boolean);
     procedure miOsmTileTestClick(Sender: TObject);
@@ -83,10 +84,15 @@ type
     {$ifdef OpenGLPainter}
     FMapPainter: TMapPainterOpenGL;
     FPainterForm: TFormPainterOpenGL;
+    FBuilder: TObjectBuilder;
     {$endif}
 
     Fsl: TStringList;
     FIsStarted: Boolean;
+
+    {$ifdef OpenGLPainter}
+    procedure UpdateBuilderView();
+    {$endif}
 
     procedure ReadIni();
 
@@ -99,6 +105,9 @@ type
     procedure RenderMap(ALat, ALon: TReal; AMagLevel: Integer);
     procedure ShowObjectsAt(ALon, ALat: Real);
     procedure LogMsg(AMsg: string);
+    {$ifdef OpenGLPainter}
+    function ProcessBuilder(): Boolean;
+    {$endif}
 
     property MapManager: TMapManager read FMapManager;
   end;
@@ -174,12 +183,63 @@ begin
 
   FMapManager.MapPainter := FMapPainter;
 
+  {$ifdef OpenGLPainter}
+  FBuilder := TObjectBuilder.Create(FMapManager.MapData,
+    FMapManager.MapStyleConfig, FMapManager.MapParameter);
+  {$endif}
 
   Fsl := TStringList.Create();
   //btnStartClick(nil);
 
   FIsStarted := False;
 end;
+
+procedure TForm1.FormDestroy(Sender: TObject);
+begin
+  {$ifdef OpenGLPainter}
+  FreeAndNil(FBuilder);
+  {$endif}
+end;
+
+{$ifdef OpenGLPainter}
+procedure TForm1.UpdateBuilderView();
+var
+  W, H: Integer;
+  Zoom: TReal;
+  V: TViewRect;
+begin
+  if not Assigned(FBuilder) then
+    Exit;
+  W := FPainterForm.OpenGLControl1.Width;
+  H := FPainterForm.OpenGLControl1.Height;
+  if W <= 0 then
+    W := FPainterForm.Width;
+  if H <= 0 then
+    H := FPainterForm.Height;
+  if (W <= 0) or (H <= 0) then
+    Exit;
+  Zoom := FMapPainter.Scene.Camera.Zoom;
+  if Zoom <= 0 then
+    Zoom := 1.0;
+  V.X := FMapPainter.Scene.Camera.X;
+  V.Y := FMapPainter.Scene.Camera.Y;
+  V.Width := W / Zoom;
+  V.Height := H / Zoom;
+  FBuilder.UpdateView(V);
+end;
+
+function TForm1.ProcessBuilder(): Boolean;
+begin
+  Result := False;
+  if not Assigned(FBuilder) then
+    Exit;
+  UpdateBuilderView();
+  Result := FBuilder.ProcessResults(FMapPainter);
+  if FBuilder.RunLabelPass(FMapPainter, FMapProjection,
+    FMapManager.MapParameter) then
+    Result := True;
+end;
+{$endif}
 
 procedure TForm1.FormMouseWheel(Sender: TObject; Shift: TShiftState;
   WheelDelta: Integer; MousePos: TPoint; var Handled: Boolean);
@@ -196,6 +256,11 @@ var
   MagLev: Byte;
   TileXY: TOSMTileXY;
 begin
+  {$ifdef OpenGLPainter}
+  // background builder shares style config and map data with main painter
+  if Assigned(FBuilder) then
+    FBuilder.Suspend(True);
+  {$endif}
   // OSM Tile test
   //Coord.Lat := fseLat.Value; // 53.89579
   //Coord.Lon := fseLon.Value; // 27.54783
@@ -213,7 +278,12 @@ begin
 
   FMapManager.MapProjection := FMapProjectionTile;
   FMapManager.Render();
+  // cell projection is used only for this synchronous test render
+  FMapManager.MapProjection := FMapProjection;
 
+  {$ifdef OpenGLPainter}
+  FPainterForm.OpenGLControl1.Invalidate;
+  {$endif}
   //Agg2DControl1.Invalidate();
 
 end;
@@ -240,7 +310,13 @@ begin
     btnShow.Click();
   end;
 
+  {$ifdef OpenGLPainter}
+  lbState.Caption := FBuilder.GetStatusStr();
+  if ProcessBuilder() then
+    FPainterForm.OpenGLControl1.Invalidate;
+  {$else}
   lbState.Caption := FMapManager.MapPainter.GetStateStr();
+  {$endif}
   {$ifdef AggPainter}
   FPainterForm.Agg2DControl1.Invalidate();
   {$endif}
@@ -284,6 +360,11 @@ begin
     Exit;
   if not FileExists(AFileName) then
     Exit;
+  {$ifdef OpenGLPainter}
+  // worker must not read map data while importer modifies lists
+  if Assigned(FBuilder) then
+    FBuilder.Suspend(True);
+  {$endif}
   sExt := LowerCase(ExtractFileExt(AFileName));
 
   dt1 := Now();
@@ -417,6 +498,11 @@ var
   Coord: TGeoPoint;
   MagLev: Byte;
   ProjWidth, ProjHeight: Integer;
+  {$ifdef OpenGLPainter}
+  ViewW, ViewH: Integer;
+  WX, WY: TReal;
+  View: TViewRect;
+  {$endif}
 begin
   Coord.Lat := ALat;
   Coord.Lon := ALon;
@@ -425,20 +511,51 @@ begin
   ProjWidth := FPainterForm.Width;
   ProjHeight := FPainterForm.Height;
   {$ifdef OpenGLPainter}
+  // OpenGL painter builds the scene in whole-world coordinates of current level
   FMapPainter.ViewportWidth := FPainterForm.Width;
   FMapPainter.ViewportHeight := FPainterForm.Height;
-  ProjWidth := FPainterForm.Width * OpenGLBuildScale;
-  ProjHeight := FPainterForm.Height * OpenGLBuildScale;
-  {$endif}
+  FMapPainter.CenterLat := Coord.Lat;
+  FMapPainter.CenterLon := Coord.Lon;
+  FMapPainter.CenterValid := True;
+  if not SetupWorldProjection(FMapProjection, MagLev, Screen.PixelsPerInch) then
+    Exit;
 
+  FMapManager.MapProjection := FMapProjection;
+
+  // begin new level: clears map layers (including background and labels)
+  FMapPainter.Scene.BeginWorldLevel(MagLev, FMapProjection.Width);
+  FMapPainter.DrawBackgroundGround(FMapProjection, FMapManager.MapParameter);
+
+  ViewW := FPainterForm.OpenGLControl1.Width;
+  ViewH := FPainterForm.OpenGLControl1.Height;
+  if ViewW <= 0 then
+    ViewW := FPainterForm.Width;
+  if ViewH <= 0 then
+    ViewH := FPainterForm.Height;
+  if ViewW <= 0 then
+    ViewW := 1;
+  if ViewH <= 0 then
+    ViewH := 1;
+
+  WX := FMapProjection.Width / 2.0;
+  WY := FMapProjection.Height / 2.0;
+  FMapProjection.GeoToPixel(Coord, WX, WY);
+  FMapPainter.Scene.CenterCamera(WX, WY, ViewW, ViewH);
+
+  View.X := FMapPainter.Scene.Camera.X;
+  View.Y := FMapPainter.Scene.Camera.Y;
+  View.Width := ViewW;
+  View.Height := ViewH;
+  if Assigned(FBuilder) then
+    FBuilder.StartBuild(MagLev, Screen.PixelsPerInch, View);
+
+  FPainterForm.OpenGLControl1.Invalidate;
+  {$else}
   FMapProjection.Setup(Coord, 0, Magnification(MagLev), Screen.PixelsPerInch,
     ProjWidth, ProjHeight);
 
   FMapManager.MapProjection := FMapProjection;
   FMapManager.Render();
-
-  {$ifdef OpenGLPainter}
-  FPainterForm.OpenGLControl1.Invalidate;
   {$endif}
 end;
 

@@ -57,6 +57,10 @@ type
     R, G, B, A: Byte;
   end;
 
+  { Deterministic paint order key. Items with smaller keys are drawn first.
+    Equal keys preserve insertion order. }
+  TSceneSortKey = array[0..7] of Int64;
+
   { Point in scene world coordinates (built map pixels) }
   TScenePoint = record
     X, Y: TReal;
@@ -84,6 +88,8 @@ const
 
 function SceneColor(AR, AG, AB, AA: Byte): TSceneColor;
 function SceneColorFromMap(const AColor: TMapColor): TSceneColor;
+procedure SceneClearSortKey(out AKey: TSceneSortKey);
+function SceneCompareSortKey(const A, B: TSceneSortKey): Integer;
 
 { Triangulate polygon with holes using GLU tessellator. Winding rule is ODD. }
 function SceneTessellatePolygon(const AOuterRing: TScenePointArray;
@@ -123,6 +129,7 @@ type
   TSceneItem = class
   public
     Ref: TObjectFileRef;       // Reference to map object, if item built from map data
+    SortKey: TSceneSortKey;    // Paint order key used by sorted insertion
     Visible: Boolean;
     BoundsValid: Boolean;
     MinX, MinY, MaxX, MaxY: TReal;
@@ -237,11 +244,16 @@ type
     destructor Destroy; override;
 
     function AddItem(AItem: TSceneItem): TSceneItem;
+    { Insert item keeping ascending SortKey order; equal keys go after
+      existing items (stable). }
+    function AddItemSorted(AItem: TSceneItem): TSceneItem;
     function RemoveItem(AItem: TSceneItem): Boolean;
     function RemoveItemAt(AIndex: Integer): Boolean;
     procedure Clear;
     { Remove last item }
     function RemoveLast: Boolean;
+    { Remove item at index and return it without freeing; caller takes ownership }
+    function ExtractItem(AIndex: Integer): TSceneItem;
 
     function AddPolygon(const AOuterRing: array of TScenePoint): TScenePolygonItem;
     function AddLine(const APoints: array of TScenePoint;
@@ -284,6 +296,7 @@ type
     FLastViewHeight: Integer;
     FTextureCache: TSceneTextureCache;
     FRenderer: TSceneRenderer;
+    FLevel: Integer;
     function GetLayerCount: Integer;
     function GetLayer(AIndex: Integer): TSceneLayer;
     procedure InsertLayerSorted(ALayer: TSceneLayer);
@@ -300,6 +313,11 @@ type
     function RemoveLayerByName(const AName: string): Boolean;
     { Clear built-in layers only, ensure they exist and are sorted }
     procedure BeginMapBuild;
+    { Clear built-in layers and set up scene for whole-world coordinates of
+      given magnification level. WorldBounds becomes (0,0,AWorldSize,AWorldSize). }
+    procedure BeginWorldLevel(ALevel: Integer; AWorldSize: TReal);
+    { Clear built-in map layers, keep background layer (and user layers) }
+    procedure ClearMapLayers;
     function TotalItemCount: Integer;
 
     { Runtime object visibility and removal by map object reference }
@@ -309,6 +327,8 @@ type
 
     { Reset camera to world bounds center with zoom 1 }
     procedure ResetCamera(AViewWidth, AViewHeight: TReal);
+    { Center viewport on given world point with zoom 1 }
+    procedure CenterCamera(AWorldX, AWorldY, AViewWidth, AViewHeight: TReal);
     { Render scene with current camera, requires current OpenGL context }
     procedure Render(AWidth, AHeight: Integer);
     { Free GL textures, requires current OpenGL context. Destructor doesn't call GL. }
@@ -318,6 +338,8 @@ type
 
     property Camera: TSceneCamera read FCamera;
     property WorldBounds: TSceneRect read FWorldBounds write FWorldBounds;
+    { Map magnification level of the scene, -1 if not set }
+    property Level: Integer read FLevel write FLevel;
     property FontName: string read FFontName write FFontName;
     property LayerCount: Integer read GetLayerCount;
     property Layers[AIndex: Integer]: TSceneLayer read GetLayer;
@@ -407,6 +429,13 @@ type
     procedure Render(AWidth, AHeight: Integer);
   end;
 
+  { Global lock serializing text measurement/rendering calls (BGRABitmap/FreeType).
+    Map geometry preparation runs in a background thread and measures text labels,
+    while the main thread renders text textures for the scene. }
+
+procedure LockFontEngine;
+procedure UnlockFontEngine;
+
 implementation
 
 {$macro on}
@@ -416,8 +445,23 @@ implementation
   {$define scneglext:=cdecl}
 {$endif}
 
-{ Global state for GLU tessellation callbacks (callbacks can't be closures) }
 var
+  GFontEngineLock: TRTLCriticalSection;
+
+procedure LockFontEngine;
+begin
+  EnterCriticalSection(GFontEngineLock);
+end;
+
+procedure UnlockFontEngine;
+begin
+  LeaveCriticalSection(GFontEngineLock);
+end;
+
+{ Per-thread state for GLU tessellation callbacks (callbacks can't be
+  closures). threadvar makes tessellation safe to run concurrently on the
+  main thread and the background build worker. }
+threadvar
   TessVerts: array of GLdouble;
   TessVertCount: Integer;
   TessOut: TScenePointArray;
@@ -527,6 +571,28 @@ begin
   Result.G := AG;
   Result.B := AB;
   Result.A := AA;
+end;
+
+procedure SceneClearSortKey(out AKey: TSceneSortKey);
+var
+  i: Integer;
+begin
+  for i := 0 to High(AKey) do
+    AKey[i] := 0;
+end;
+
+function SceneCompareSortKey(const A, B: TSceneSortKey): Integer;
+var
+  i: Integer;
+begin
+  for i := 0 to High(TSceneSortKey) do
+  begin
+    if A[i] < B[i] then
+      Exit(-1)
+    else if A[i] > B[i] then
+      Exit(1);
+  end;
+  Result := 0;
 end;
 
 function SceneColorFromMap(const AColor: TMapColor): TSceneColor;
@@ -705,6 +771,7 @@ constructor TSceneItem.Create;
 begin
   inherited Create;
   Ref.Invalidate();
+  SceneClearSortKey(SortKey);
   Visible := True;
   BoundsValid := False;
   MinX := 0;
@@ -936,6 +1003,27 @@ begin
   Result := AItem;
 end;
 
+function TSceneLayer.AddItemSorted(AItem: TSceneItem): TSceneItem;
+var
+  Lo, Hi, Mid, Cmp, n: Integer;
+begin
+  n := FItems.Count;
+  Lo := 0;
+  Hi := n;
+  // Upper bound: equal keys are inserted after existing items (stable)
+  while Lo < Hi do
+  begin
+    Mid := (Lo + Hi) div 2;
+    Cmp := SceneCompareSortKey(TSceneItem(FItems[Mid]).SortKey, AItem.SortKey);
+    if Cmp <= 0 then
+      Lo := Mid + 1
+    else
+      Hi := Mid;
+  end;
+  FItems.Insert(Lo, AItem);
+  Result := AItem;
+end;
+
 function TSceneLayer.RemoveItemAt(AIndex: Integer): Boolean;
 var
   Item: TSceneItem;
@@ -960,6 +1048,15 @@ end;
 function TSceneLayer.RemoveLast: Boolean;
 begin
   Result := RemoveItemAt(FItems.Count - 1);
+end;
+
+function TSceneLayer.ExtractItem(AIndex: Integer): TSceneItem;
+begin
+  Result := nil;
+  if (AIndex < 0) or (AIndex >= FItems.Count) then
+    Exit;
+  Result := TSceneItem(FItems[AIndex]);
+  FItems.Delete(AIndex);
 end;
 
 procedure TSceneLayer.Clear;
@@ -1080,6 +1177,7 @@ begin
   FFontName := SceneDefaultFontName;
   FLastViewWidth := 0;
   FLastViewHeight := 0;
+  FLevel := -1;
 
   // create built-in layers
   AddLayer(SceneLayerBackground, SceneLayerBackgroundZ).FBuiltin := True;
@@ -1225,6 +1323,26 @@ begin
   GetBuiltinLayer(SceneLayerOverlays).Clear;
 end;
 
+procedure TScene.BeginWorldLevel(ALevel: Integer; AWorldSize: TReal);
+begin
+  BeginMapBuild;
+  FLevel := ALevel;
+  FWorldBounds.X := 0;
+  FWorldBounds.Y := 0;
+  FWorldBounds.Width := AWorldSize;
+  FWorldBounds.Height := AWorldSize;
+end;
+
+procedure TScene.ClearMapLayers;
+begin
+  GetBuiltinLayer(SceneLayerAreas).Clear;
+  GetBuiltinLayer(SceneLayerWays).Clear;
+  GetBuiltinLayer(SceneLayerDecorations).Clear;
+  GetBuiltinLayer(SceneLayerSymbols).Clear;
+  GetBuiltinLayer(SceneLayerLabels).Clear;
+  GetBuiltinLayer(SceneLayerOverlays).Clear;
+end;
+
 function TScene.TotalItemCount: Integer;
 var
   i: Integer;
@@ -1322,6 +1440,13 @@ begin
     AViewWidth, AViewHeight);
 end;
 
+procedure TScene.CenterCamera(AWorldX, AWorldY, AViewWidth, AViewHeight: TReal);
+begin
+  FCamera.SetZoom(1.0);
+  FCamera.X := AWorldX - AViewWidth / 2.0;
+  FCamera.Y := AWorldY - AViewHeight / 2.0;
+end;
+
 procedure TScene.Render(AWidth, AHeight: Integer);
 begin
   if (AWidth <= 0) or (AHeight <= 0) then
@@ -1358,7 +1483,12 @@ end;
 destructor TSceneTextureCache.Destroy;
 begin
   ClearEntries;
-  FreeAndNil(FBitmap);
+  LockFontEngine;
+  try
+    FreeAndNil(FBitmap);
+  finally
+    UnlockFontEngine;
+  end;
   FreeAndNil(FEntries);
   inherited Destroy;
 end;
@@ -1406,44 +1536,49 @@ begin
   end;
 
   try
-    FBitmap.FontName := AFontName;
-    FBitmap.FontFullHeight := FontH;
-    FBitmap.FontAntialias := True;
-    Sz := FBitmap.TextSize(AText);
-    W := Max(1, Sz.cx);
-    H := Max(1, FontH);
+    LockFontEngine;
+    try
+      FBitmap.FontName := AFontName;
+      FBitmap.FontFullHeight := FontH;
+      FBitmap.FontAntialias := True;
+      Sz := FBitmap.TextSize(AText);
+      W := Max(1, Sz.cx);
+      H := Max(1, FontH);
 
-    FBitmap.SetSize(W, H);
-    FBitmap.Fill(TBGRAPixel.New(0, 0, 0, 0));
-    FBitmap.FontName := AFontName;
-    FBitmap.FontFullHeight := FontH;
-    FBitmap.FontAntialias := True;
-    FBitmap.TextOut(0, 0, AText, TBGRAPixel.New(255, 255, 255, 255),
-      taLeftJustify);
+      FBitmap.SetSize(W, H);
+      FBitmap.Fill(TBGRAPixel.New(0, 0, 0, 0));
+      FBitmap.FontName := AFontName;
+      FBitmap.FontFullHeight := FontH;
+      FBitmap.FontAntialias := True;
+      FBitmap.TextOut(0, 0, AText, TBGRAPixel.New(255, 255, 255, 255),
+        taLeftJustify);
 
-    POTW := 1;
-    while POTW < W do
-      POTW := POTW * 2;
-    POTH := 1;
-    while POTH < H do
-      POTH := POTH * 2;
-    // white luminance + alpha: 2 bytes per texel instead of RGBA
-    SetLength(Buf, POTW * POTH * 2);
-    FillChar(Buf[0], Length(Buf), 0);
+      POTW := 1;
+      while POTW < W do
+        POTW := POTW * 2;
+      POTH := 1;
+      while POTH < H do
+        POTH := POTH * 2;
+      // white luminance + alpha: 2 bytes per texel instead of RGBA
+      SetLength(Buf, POTW * POTH * 2);
+      FillChar(Buf[0], Length(Buf), 0);
 
-    for y := 0 to H - 1 do
-    begin
-      Src := FBitmap.ScanLine[y];
-      Row := @Buf[0];
-      Inc(Row, y * POTW * 2);
-      for x := 0 to W - 1 do
+      for y := 0 to H - 1 do
       begin
-        Row^ := 255;
-        Inc(Row);
-        Row^ := Src^.alpha;
-        Inc(Row);
-        Inc(Src);
+        Src := FBitmap.ScanLine[y];
+        Row := @Buf[0];
+        Inc(Row, y * POTW * 2);
+        for x := 0 to W - 1 do
+        begin
+          Row^ := 255;
+          Inc(Row);
+          Row^ := Src^.alpha;
+          Inc(Row);
+          Inc(Src);
+        end;
       end;
+    finally
+      UnlockFontEngine;
     end;
 
     TexID := 0;
@@ -2405,9 +2540,9 @@ begin
 end;
 
 initialization
-  TessVertCount := 0;
-  TessOutCount := 0;
-  TessPrimCount := 0;
-  TessHadError := False;
+  InitCriticalSection(GFontEngineLock);
+
+finalization
+  DoneCriticalSection(GFontEngineLock);
 
 end.

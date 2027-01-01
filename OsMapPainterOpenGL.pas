@@ -25,6 +25,24 @@ const
   OpenGLBuildScale = 3;
 
 type
+  TPreparedObjectKind = (pokArea, pokWay, pokNode);
+
+  { Prepared map object: scene geometry items and label candidates built in
+    background and transferred to the main scene. }
+  TPreparedObject = class
+  public
+    Ref: TObjectFileRef;
+    Kind: TPreparedObjectKind;
+    BBox: TGeoBox;
+    Items: TList; // owned TSceneItem objects (polygons for areas, lines for ways)
+    TextLabels: TTextLabelList;
+    ContourLabels: TContourLabelList;
+    constructor Create(AKind: TPreparedObjectKind; const ARef: TObjectFileRef);
+    destructor Destroy; override;
+    function Key: string;
+    function HasContent: Boolean;
+  end;
+
   { TMapPainterOpenGL }
   { Map painter backend that builds retained OpenGL scene. Map build callbacks
     fill scene layers; actual drawing is performed later by TScene.Render. }
@@ -39,6 +57,15 @@ type
     FCurrentWayRef: TObjectFileRef;
     FViewportWidth: Integer;
     FViewportHeight: Integer;
+    // World-mode camera target (geo coordinates of view center)
+    FCenterLat: TReal;
+    FCenterLon: TReal;
+    FCenterValid: Boolean;
+    // Current way paint order state
+    FCurrentWaySortKey: TSceneSortKey;
+    FWaySubOrder: Integer;
+    // Per-object capture state (set while building a single object)
+    FPrepareTarget: TPreparedObject;
 
     procedure SetFont(AProjection: TProjection; AParameter: TMapParameter;
       ASize: TReal);
@@ -56,6 +83,11 @@ type
       X, Y: TReal;
       const AMapLabel: TMapLabel;
       const ALabel: TLabelData);
+
+    procedure DrawLabelLists(const AProjection: TProjection;
+      const AParameter: TMapParameter;
+      ATextLabels: TTextLabelList;
+      AContourLabels: TContourLabelList);
   protected
     function HasIcon(AStyleConfig: TStyleConfig; AProjection: TProjection;
       AParameter: TMapParameter; AStyle: TIconStyle): Boolean; override;
@@ -121,15 +153,77 @@ type
       AParameter: TMapParameter;
       AData: TMapData): Boolean; override;
 
+    { --- Background per-object preparation API --- }
+
+    { Initialize painter state for building objects one by one. }
+    procedure PrepareBegin(const AProjection: TProjection;
+      const AParameter: TMapParameter);
+    { Start capturing painter output for one map object. }
+    procedure ObjectBegin(AKind: TPreparedObjectKind;
+      const ARef: TObjectFileRef);
+    { Finish capture and return prepared object (caller takes ownership). }
+    function ObjectEnd: TPreparedObject;
+
+    { Layout and draw labels for given candidates in visible world rectangle.
+      Replaces content of label layers (labels/overlays/symbols). }
+    procedure ApplyObjectLabels(const AProjection: TProjection;
+      const AParameter: TMapParameter;
+      ATextLabels: TTextLabelList;
+      AContourLabels: TContourLabelList;
+      const AViewRect: TDoubleRectangle);
+
     property Scene: TScene read FScene;
     { Viewport size in pixels, used to center camera after map build }
     property ViewportWidth: Integer read FViewportWidth write FViewportWidth;
     property ViewportHeight: Integer read FViewportHeight write FViewportHeight;
+    { Geo coordinate of view center for world-mode scene build }
+    property CenterLat: TReal read FCenterLat write FCenterLat;
+    property CenterLon: TReal read FCenterLon write FCenterLon;
+    property CenterValid: Boolean read FCenterValid write FCenterValid;
   end;
 
 implementation
 
 uses LazUTF8;
+
+{ TPreparedObject }
+
+constructor TPreparedObject.Create(AKind: TPreparedObjectKind;
+  const ARef: TObjectFileRef);
+begin
+  inherited Create;
+  Ref := ARef;
+  Kind := AKind;
+  BBox.Invalidate();
+  Items := TList.Create;
+  TextLabels := TTextLabelList.Create(True);
+  ContourLabels := TContourLabelList.Create(True);
+end;
+
+destructor TPreparedObject.Destroy;
+var
+  i: Integer;
+begin
+  if Assigned(Items) then
+  begin
+    for i := 0 to Items.Count - 1 do
+      TObject(Items[i]).Free;
+    FreeAndNil(Items);
+  end;
+  FreeAndNil(TextLabels);
+  FreeAndNil(ContourLabels);
+  inherited Destroy;
+end;
+
+function TPreparedObject.Key: string;
+begin
+  Result := IntToStr(Ord(Ref.RefType)) + ':' + IntToStr(Ref.Offset);
+end;
+
+function TPreparedObject.HasContent: Boolean;
+begin
+  Result := (Items.Count > 0) or (TextLabels.Count > 0) or (ContourLabels.Count > 0);
+end;
 
 { TMapPainterOpenGL }
 
@@ -148,10 +242,17 @@ begin
   FCurrentWayRef.Invalidate();
   FViewportWidth := 0;
   FViewportHeight := 0;
+  FCenterLat := 0;
+  FCenterLon := 0;
+  FCenterValid := False;
+  SceneClearSortKey(FCurrentWaySortKey);
+  FWaySubOrder := 0;
+  FPrepareTarget := nil;
 end;
 
 destructor TMapPainterOpenGL.Destroy;
 begin
+  FreeAndNil(FPrepareTarget);
   DoneCriticalSection(FMutex);
   FreeAndNil(FLabelLayouter);
   FreeAndNil(FLabelBitmap);
@@ -162,13 +263,18 @@ end;
 procedure TMapPainterOpenGL.SetFont(AProjection: TProjection;
   AParameter: TMapParameter; ASize: TReal);
 begin
+  LockFontEngine;
   try
-    FLabelBitmap.FontName := AParameter.FontName;
-    FLabelBitmap.FontHeight := Round(ASize);
-    FLabelBitmap.FontAntialias := True;
-    FFontSize := ASize;
-  except
-    WriteLn('Cannot load font: ', AParameter.FontName);
+    try
+      FLabelBitmap.FontName := AParameter.FontName;
+      FLabelBitmap.FontHeight := Round(ASize);
+      FLabelBitmap.FontAntialias := True;
+      FFontSize := ASize;
+    except
+      WriteLn('Cannot load font: ', AParameter.FontName);
+    end;
+  finally
+    UnlockFontEngine;
   end;
 end;
 
@@ -182,10 +288,15 @@ end;
 function TMapPainterOpenGL.GetFontHeight(const AProjection: TProjection;
   const AParameter: TMapParameter; AFontSize: TReal): TReal;
 begin
-  if FFontSize <> 0 then
-    Result := FLabelBitmap.FontHeight / FFontSize * AFontSize
-  else
-    Result := FLabelBitmap.FontHeight;
+  LockFontEngine;
+  try
+    if FFontSize <> 0 then
+      Result := FLabelBitmap.FontHeight / FFontSize * AFontSize
+    else
+      Result := FLabelBitmap.FontHeight;
+  finally
+    UnlockFontEngine;
+  end;
 end;
 
 procedure TMapPainterOpenGL.DrawGround(const AProjection: TProjection;
@@ -358,6 +469,7 @@ var
   i, n: Integer;
   Pixel: TVertex2D;
   Layer: TSceneLayer;
+  Key: TSceneSortKey;
 begin
   if AParameter.IsDrawWaysBorder and (not FIsDrawingWayBorder) then
   begin
@@ -395,26 +507,41 @@ begin
   Item.EndCap := AEndCap;
   if FCurrentWayRef.IsValid then
     Item.Ref.Assign(FCurrentWayRef);
+
+  SceneClearSortKey(Key);
+  for i := 0 to 5 do
+    Key[i] := FCurrentWaySortKey[i];
+  Key[6] := FWaySubOrder;
+  Inc(FWaySubOrder);
+  Item.SortKey := Key;
   Item.UpdateBounds;
 
   Layer := FScene.GetBuiltinLayer(SceneLayerWays);
-  Layer.AddItem(Item);
+  Layer.AddItemSorted(Item);
 end;
 
 procedure TMapPainterOpenGL.RegisterRegularLabel(const AProjection: TProjection;
   const AParameter: TMapParameter; const ALabels: TLabelDataList;
   const APosition: TVertex2D; AObjectWidth: TReal);
 begin
-  FLabelLayouter.RegisterLabel(AProjection, AParameter, APosition, ALabels,
-    AObjectWidth);
+  if Assigned(FPrepareTarget) then
+    FPrepareTarget.TextLabels.Add(FLabelLayouter.BuildTextLabel(AProjection,
+      AParameter, APosition, ALabels, AObjectWidth))
+  else
+    FLabelLayouter.RegisterLabel(AProjection, AParameter, APosition, ALabels,
+      AObjectWidth);
 end;
 
 procedure TMapPainterOpenGL.RegisterContourLabel(const AProjection: TProjection;
   const AParameter: TMapParameter; const ALabel: TPathLabelData;
   const ALabelPath: TLabelPath);
 begin
-  FLabelLayouter.RegisterContourLabel(AProjection, AParameter, ALabel,
-    ALabelPath);
+  if Assigned(FPrepareTarget) then
+    FLabelLayouter.BuildContourLabels(AProjection, AParameter, ALabel,
+      ALabelPath, FPrepareTarget.ContourLabels)
+  else
+    FLabelLayouter.RegisterContourLabel(AProjection, AParameter, ALabel,
+      ALabelPath);
 end;
 
 procedure TMapPainterOpenGL.AddLabelItem(ALayer: TSceneLayer; X, Y: TReal;
@@ -470,8 +597,10 @@ begin
   end;
 end;
 
-procedure TMapPainterOpenGL.DrawLabels(const AProjection: TProjection;
-  const AParameter: TMapParameter; const AData: TMapData);
+procedure TMapPainterOpenGL.DrawLabelLists(const AProjection: TProjection;
+  const AParameter: TMapParameter;
+  ATextLabels: TTextLabelList;
+  AContourLabels: TContourLabelList);
 var
   TextLabel: TTextLabel;
   el: TTextLabelElement;
@@ -479,12 +608,11 @@ var
   elementRectangle: TDoubleRectangle;
   ConLabel: TContourLabel;
 begin
-  FLabelLayouter.Layout(AProjection, AParameter);
   OverlayElements.Clear();
   TextElements.Clear();
   // draw symbols and icons first, then standard labels and then overlays
 
-  for TextLabel in FLabelLayouter.TextLabels do
+  for TextLabel in ATextLabels do
   begin
     if TextLabel.Priority < 0 then
       Continue;
@@ -531,13 +659,86 @@ begin
   for el in OverlayElements.Items do
     DrawLabel(AProjection, AParameter, el.X, el.Y, el.MapLabel, el.LabelData);
 
-  for ConLabel in FLabelLayouter.ContourLabels do
+  for ConLabel in AContourLabels do
   begin
     if ConLabel.Priority < 0 then
       Continue;
     DrawGlyphs(AProjection, AParameter, ConLabel.Style, ConLabel.Glyphs);
   end;
+end;
+
+procedure TMapPainterOpenGL.DrawLabels(const AProjection: TProjection;
+  const AParameter: TMapParameter; const AData: TMapData);
+begin
+  FLabelLayouter.Layout(AProjection, AParameter);
+  DrawLabelLists(AProjection, AParameter, FLabelLayouter.TextLabels,
+    FLabelLayouter.ContourLabels);
   FLabelLayouter.Reset();
+end;
+
+procedure TMapPainterOpenGL.ApplyObjectLabels(const AProjection: TProjection;
+  const AParameter: TMapParameter;
+  ATextLabels: TTextLabelList;
+  AContourLabels: TContourLabelList;
+  const AViewRect: TDoubleRectangle);
+begin
+  FScene.FontName := AParameter.FontName;
+  FLabelLayouter.Reset();
+  FLabelLayouter.SetViewport(AViewRect);
+  if AParameter.IsDropNotVisiblePointLabels then
+    FLabelLayouter.SetLayoutOverlap(0)
+  else
+    FLabelLayouter.SetLayoutOverlap(1);
+  FLabelLayouter.LayoutLists(AProjection, AParameter, ATextLabels,
+    AContourLabels);
+  // replace label layers atomically
+  FScene.GetBuiltinLayer(SceneLayerLabels).Clear;
+  FScene.GetBuiltinLayer(SceneLayerOverlays).Clear;
+  FScene.GetBuiltinLayer(SceneLayerSymbols).Clear;
+  DrawLabelLists(AProjection, AParameter, ATextLabels, AContourLabels);
+end;
+
+procedure TMapPainterOpenGL.PrepareBegin(const AProjection: TProjection;
+  const AParameter: TMapParameter);
+var
+  V: TDoubleRectangle;
+begin
+  BeginObjectPrepare(AProjection, AParameter);
+  if FFontSize = 0 then
+    SetFont(AProjection, AParameter, AParameter.FontSize);
+  FScene.FontName := AParameter.FontName;
+  FLabelLayouter.Reset();
+  V.Init(0, 0, AProjection.Width, AProjection.Height);
+  FLabelLayouter.SetViewport(V);
+  FLabelLayouter.SetLayoutOverlap(0);
+end;
+
+procedure TMapPainterOpenGL.ObjectBegin(AKind: TPreparedObjectKind;
+  const ARef: TObjectFileRef);
+begin
+  FreeAndNil(FPrepareTarget);
+  // staging layers must be empty between objects
+  FScene.GetBuiltinLayer(SceneLayerAreas).Clear;
+  FScene.GetBuiltinLayer(SceneLayerWays).Clear;
+  FScene.GetBuiltinLayer(SceneLayerDecorations).Clear;
+  FScene.GetBuiltinLayer(SceneLayerSymbols).Clear;
+  FPrepareTarget := TPreparedObject.Create(AKind, ARef);
+end;
+
+function TMapPainterOpenGL.ObjectEnd: TPreparedObject;
+var
+  Layer: TSceneLayer;
+begin
+  Result := FPrepareTarget;
+  FPrepareTarget := nil;
+  if not Assigned(Result) then
+    Exit;
+  Layer := FScene.GetBuiltinLayer(SceneLayerAreas);
+  while Layer.Count > 0 do
+    Result.Items.Add(Layer.ExtractItem(Layer.Count - 1));
+  Layer := FScene.GetBuiltinLayer(SceneLayerWays);
+  while Layer.Count > 0 do
+    Result.Items.Add(Layer.ExtractItem(Layer.Count - 1));
 end;
 
 procedure TMapPainterOpenGL.BeforeDrawing(const AStyleConfig: TStyleConfig;
@@ -546,9 +747,12 @@ procedure TMapPainterOpenGL.BeforeDrawing(const AStyleConfig: TStyleConfig;
 var
   V: TDoubleRectangle;
 begin
-  FScene.BeginMapBuild;
   FScene.FontName := AParameter.FontName;
   FLabelLayouter.Reset();
+  if AProjection.IsWorld then
+    FScene.BeginWorldLevel(AProjection.Magnification.Level, AProjection.Width)
+  else
+    FScene.BeginMapBuild;
   V.Init(0, 0, AProjection.Width, AProjection.Height);
   FLabelLayouter.SetViewport(V);
   if AParameter.IsDropNotVisiblePointLabels then
@@ -574,6 +778,7 @@ var
   BorderWidth: TReal;
   HasFill, HasBorder: Boolean;
   Layer: TSceneLayer;
+  Key: TSceneSortKey;
 begin
   HasFill := Assigned(AAreaData.FillStyle) and
     AAreaData.FillStyle.FillColor.IsVisible;
@@ -642,8 +847,13 @@ begin
   if HasFill then
     Item.Tessellate;
 
+  SceneClearSortKey(Key);
+  Key[0] := AAreaData.AreaIndex;
+  Key[1] := AAreaData.SubIndex;
+  Item.SortKey := Key;
+
   Layer := FScene.GetBuiltinLayer(SceneLayerAreas);
-  Layer.AddItem(Item);
+  Layer.AddItemSorted(Item);
 end;
 
 procedure TMapPainterOpenGL.OnTextLayoutHandler(out ALabel: TMapLabel;
@@ -657,39 +867,44 @@ var
   ws: WideString;
   ch: string;
 begin
-  FLabelBitmap.FontHeight := Round(AFontSize);
-  FLabelBitmap.FontAntialias := True;
+  LockFontEngine;
+  try
+    FLabelBitmap.FontHeight := Round(AFontSize);
+    FLabelBitmap.FontAntialias := True;
 
-  h := Round(AFontSize);
-  x := 0;
-  y := FLabelBitmap.FontVerticalAnchorOffset;
-  w := 0;
+    h := Round(AFontSize);
+    x := 0;
+    y := FLabelBitmap.FontVerticalAnchorOffset;
+    w := 0;
 
-  ws := UTF8ToUTF16(AText);
-  if AContourLabel then
-  begin
-    SetLength(ALabel.Glyphs, Length(ws));
-    for i := 1 to Length(ws) do
+    ws := UTF8ToUTF16(AText);
+    if AContourLabel then
     begin
-      ch := UTF8Encode(WideString(ws[i]));
-      sz := FLabelBitmap.TextSize(ch);
-      cw := sz.cx;
-      if cw < 1 then
-        cw := 1;
+      SetLength(ALabel.Glyphs, Length(ws));
+      for i := 1 to Length(ws) do
+      begin
+        ch := UTF8Encode(WideString(ws[i]));
+        sz := FLabelBitmap.TextSize(ch);
+        cw := sz.cx;
+        if cw < 1 then
+          cw := 1;
 
-      ALabel.Glyphs[i - 1].Position.X := x;
-      ALabel.Glyphs[i - 1].Position.Y := y;
-      ALabel.Glyphs[i - 1].Width := cw;
-      ALabel.Glyphs[i - 1].Height := h;
-      ALabel.Glyphs[i - 1].TextChar := ws[i];
+        ALabel.Glyphs[i - 1].Position.X := x;
+        ALabel.Glyphs[i - 1].Position.Y := y;
+        ALabel.Glyphs[i - 1].Width := cw;
+        ALabel.Glyphs[i - 1].Height := h;
+        ALabel.Glyphs[i - 1].TextChar := ws[i];
 
-      w := w + cw;
-      x := x + cw;
+        w := w + cw;
+        x := x + cw;
+      end;
+    end
+    else
+    begin
+      w := FLabelBitmap.TextSize(AText).cx;
     end;
-  end
-  else
-  begin
-    w := FLabelBitmap.TextSize(AText).cx;
+  finally
+    UnlockFontEngine;
   end;
 
   ALabel.pLabel := nil;
@@ -704,6 +919,13 @@ procedure TMapPainterOpenGL.DrawWay(AStyleConfig: TStyleConfig;
   const AData: TWayData);
 begin
   FCurrentWayRef.Assign(AData.Ref);
+  SceneClearSortKey(FCurrentWaySortKey);
+  FCurrentWaySortKey[0] := AData.SortGroup;
+  FCurrentWaySortKey[1] := AData.Layer;
+  FCurrentWaySortKey[2] := AData.LineStyle.ZIndex;
+  FCurrentWaySortKey[3] := AData.LineStyle.Priority;
+  FCurrentWaySortKey[4] := AData.WayPriority;
+  FWaySubOrder := 0;
   try
     inherited DrawWay(AStyleConfig, AProjection, AParameter, AData);
   finally
@@ -715,6 +937,7 @@ function TMapPainterOpenGL.DrawMap(AProjection: TProjection;
   AParameter: TMapParameter; AData: TMapData): Boolean;
 var
   WR: TSceneRect;
+  CX, CY: TReal;
 begin
   EnterCriticalSection(FMutex);
   try
@@ -731,12 +954,28 @@ begin
       WR.Height := AProjection.Height;
       FScene.WorldBounds := WR;
 
-      if FViewportWidth <= 0 then
-        FViewportWidth := Max(1, AProjection.Width div OpenGLBuildScale);
-      if FViewportHeight <= 0 then
-        FViewportHeight := Max(1, AProjection.Height div OpenGLBuildScale);
+      if AProjection.IsWorld then
+      begin
+        if FViewportWidth <= 0 then
+          FViewportWidth := Max(1, AProjection.Width);
+        if FViewportHeight <= 0 then
+          FViewportHeight := Max(1, AProjection.Height);
 
-      FScene.ResetCamera(FViewportWidth, FViewportHeight);
+        CX := AProjection.Width / 2.0;
+        CY := AProjection.Height / 2.0;
+        if FCenterValid then
+          AProjection.GeoToPixel(GeoCoord(FCenterLat, FCenterLon), CX, CY);
+        FScene.CenterCamera(CX, CY, FViewportWidth, FViewportHeight);
+      end
+      else
+      begin
+        if FViewportWidth <= 0 then
+          FViewportWidth := Max(1, AProjection.Width div OpenGLBuildScale);
+        if FViewportHeight <= 0 then
+          FViewportHeight := Max(1, AProjection.Height div OpenGLBuildScale);
+
+        FScene.ResetCamera(FViewportWidth, FViewportHeight);
+      end;
     end;
   finally
     LeaveCriticalSection(FMutex);
