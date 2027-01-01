@@ -131,6 +131,8 @@ type
     Ref: TObjectFileRef;       // Reference to map object, if item built from map data
     SortKey: TSceneSortKey;    // Paint order key used by sorted insertion
     Visible: Boolean;
+    Slot: Integer;             // Builder object slot, -1 if item not built by builder
+    OwnerTag: Int64;           // Builder generation tag of the object that owns item
     BoundsValid: Boolean;
     MinX, MinY, MaxX, MaxY: TReal;
 
@@ -250,6 +252,8 @@ type
     function AddItemSorted(AItem: TSceneItem): TSceneItem;
     function RemoveItem(AItem: TSceneItem): Boolean;
     function RemoveItemAt(AIndex: Integer): Boolean;
+    { Remove items at ascending indices preserving order; frees removed items }
+    function RemoveItems(const AIndices: array of Integer): Integer;
     procedure Clear;
     { Remove last item }
     function RemoveLast: Boolean;
@@ -655,6 +659,8 @@ begin
   Ref.Invalidate();
   SceneClearSortKey(SortKey);
   Visible := True;
+  Slot := -1;
+  OwnerTag := 0;
   BoundsValid := False;
   MinX := 0;
   MinY := 0;
@@ -968,6 +974,30 @@ var
 begin
   Idx := FItems.IndexOf(AItem);
   Result := RemoveItemAt(Idx);
+end;
+
+function TSceneLayer.RemoveItems(const AIndices: array of Integer): Integer;
+var
+  i, n, k: Integer;
+begin
+  Result := 0;
+  n := FItems.Count;
+  if (Length(AIndices) = 0) or (n = 0) then
+    Exit;
+  k := 0;
+  for i := 0 to n - 1 do
+  begin
+    if (k < Length(AIndices)) and (AIndices[k] = i) then
+    begin
+      TSceneItem(FItems[i]).Free;
+      Inc(k);
+      Inc(Result);
+    end
+    else if Result > 0 then
+      FItems[i - Result] := FItems[i];
+  end;
+  if Result > 0 then
+    FItems.Count := n - Result;
 end;
 
 function TSceneLayer.RemoveLast: Boolean;

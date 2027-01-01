@@ -35,6 +35,7 @@ type
     btnStart: TButton;
     btnShow: TButton;
     btnTest: TButton;
+    cbProfiler: TCheckBox;
     edSearch: TEdit;
     fseLat: TFloatSpinEdit;
     fseLon: TFloatSpinEdit;
@@ -60,6 +61,7 @@ type
     procedure btnShowClick(Sender: TObject);
     procedure btnStartClick(Sender: TObject);
     procedure btnTestClick(Sender: TObject);
+    procedure cbProfilerChange(Sender: TObject);
     procedure FormCreate(Sender: TObject);
     procedure FormDestroy(Sender: TObject);
     procedure FormMouseWheel(Sender: TObject; Shift: TShiftState;
@@ -143,6 +145,16 @@ begin
     fseLon.Value := pt.Lon;
     btnShowClick(nil);
   end;
+end;
+
+procedure TForm1.cbProfilerChange(Sender: TObject);
+begin
+  {$if defined(PROFILE_LOAD_PBF) or defined(PROFILE_BUILD_SCENE) or defined(PROFILE_RENDER_SCENE)}
+  if cbProfiler.Checked then
+    ProfStart
+  else
+    ProfCancel;
+  {$endif}
 end;
 
 procedure TForm1.FormCreate(Sender: TObject);

@@ -61,9 +61,13 @@
             <CompilerMessages>
               <IgnoredMessages idx6058="True" idx5024="True"/>
             </CompilerMessages>
-            <CustomOptions Value="-dDEBUG"/>
-            <OtherDefines Count="1">
-              <Define0 Value="DEBUG"/>
+            <CustomOptions Value="-dPROFILE_BUILD_SCENE
+-dPROFILE_RENDER_SCENE
+-dDEBUG"/>
+            <OtherDefines Count="3">
+              <Define0 Value="PROFILE_BUILD_SCENE"/>
+              <Define1 Value="PROFILE_RENDER_SCENE"/>
+              <Define2 Value="DEBUG"/>
             </OtherDefines>
           </Other>
         </CompilerOptions>
@@ -148,6 +152,12 @@
             <Verbosity>
               <ShowLineNum Value="True"/>
             </Verbosity>
+            <CustomOptions Value="-dPROFILE_BUILD_SCENE
+-dPROFILE_RENDER_SCENE"/>
+            <OtherDefines Count="2">
+              <Define0 Value="PROFILE_BUILD_SCENE"/>
+              <Define1 Value="PROFILE_RENDER_SCENE"/>
+            </OtherDefines>
           </Other>
         </CompilerOptions>
       </Item>
@@ -304,7 +314,6 @@
       <Unit>
         <Filename Value="OsMapEarCut.pas"/>
         <IsPartOfProject Value="True"/>
-        <UnitName Value="OsMapEarCut"/>
       </Unit>
       <Unit>
         <Filename Value="OsMapPainterOpenGL.pas"/>

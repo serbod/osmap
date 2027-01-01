@@ -79,6 +79,7 @@ type
   );
 
 procedure ProfStart;
+procedure ProfCancel;
 function ProfGetStage: TProfStage;
 
 procedure ProfBeginLoadPbf;
@@ -184,7 +185,9 @@ var
 
   FLogFileName: string;
   FStartTimeText: string;
+  FPassArmed: Boolean = False;
   FPassFinished: Boolean = False;
+  FTotalStarted: Boolean = False;
   FQPFreq: Int64 = 1;
   FQPFreqD: Double = 1.0;
 
@@ -255,7 +258,7 @@ begin
   DefNode(pnProcessResults, pnNone, 'ProcessResults', psBuildScene);
   DefNode(pnCommitObject, pnProcessResults, 'CommitObject', psBuildScene);
   DefNode(pnRemoveCommitted, pnProcessResults, 'RemoveCommitted', psBuildScene);
-  DefNode(pnSceneRemoveObject, pnProcessResults, 'TScene.RemoveObject', psBuildScene);
+  DefNode(pnSceneRemoveObject, pnProcessResults, 'SweepScene', psBuildScene);
   DefNode(pnRunLabelPass, pnNone, 'RunLabelPass', psBuildScene);
   DefNode(pnApplyObjectLabels, pnRunLabelPass, 'ApplyObjectLabels', psBuildScene);
   DefNode(pnLayoutLists, pnApplyObjectLabels, 'LabelLayouter.LayoutLists', psBuildScene);
@@ -327,7 +330,7 @@ begin
   DefArray(atBuildSceneLabels, psBuildScene, 'Scene layer labels (items)');
   DefArray(atBuildSceneOverlays, psBuildScene, 'Scene layer overlays (items)');
   DefArray(atBuildSceneTotal, psBuildScene, 'Scene total items');
-  DefArray(atBuildBuilderCommitted, psBuildScene, 'Builder FCommitted (objects)');
+  DefArray(atBuildBuilderCommitted, psBuildScene, 'Builder committed objects');
   DefArray(atBuildBuilderCommandsUsed, psBuildScene, 'Builder FCommands (used items)');
   DefArray(atBuildBuilderCommandsCap, psBuildScene, 'Builder FCommands (capacity)');
   DefArray(atBuildWorkerPreparedKeys, psBuildScene, 'Worker prepared objects');
@@ -434,15 +437,27 @@ begin
   StageStat[AStage].Completed := True;
 end;
 
+procedure StartTotalMetrics;
+begin
+  if FTotalStarted then
+    Exit;
+  FTotalStarted := True;
+  FStartTimeText := FormatDateTime('yyyy-mm-dd hh:nn:ss.zzz', Now);
+  BeginStageMetrics(psTotal);
+end;
+
 procedure FinishPass;
 begin
-  if FPassFinished then
+  if FPassFinished or (not FPassArmed) then
     Exit;
+  if not FTotalStarted then
+    StartTotalMetrics;
   {$ifdef PROFILE_BUILD_SCENE}
   StageStat[psTotal].CpuWorkerNs := StageStat[psBuildScene].CpuWorkerNs;
   {$endif}
   EndStageMetrics(psTotal);
   ProfStage := psNone;
+  FPassArmed := False;
   FPassFinished := True;
   WriteReport;
 end;
@@ -463,11 +478,19 @@ begin
   if QueryPerformanceFrequency(QFreq) and (QFreq > 0) then
     FQPFreq := QFreq;
   FQPFreqD := FQPFreq;
-  FStartTimeText := FormatDateTime('yyyy-mm-dd hh:nn:ss.zzz', Now);
+  FStartTimeText := '';
   ProfStackTop := 0;
   ProfStage := psNone;
+  FPassArmed := True;
   FPassFinished := False;
-  BeginStageMetrics(psTotal);
+  FTotalStarted := False;
+end;
+
+procedure ProfCancel;
+begin
+  ProfStage := psNone;
+  FPassArmed := False;
+  FPassFinished := True;
 end;
 
 function ProfGetStage: TProfStage;
@@ -477,17 +500,18 @@ end;
 
 procedure ProfBeginLoadPbf;
 begin
-  if FPassFinished then
+  if FPassFinished or (not FPassArmed) then
     Exit;
   if ProfStage <> psNone then
     Exit;
+  StartTotalMetrics;
   BeginStageMetrics(psLoadPbf);
   ProfStage := psLoadPbf;
 end;
 
 procedure ProfEndLoadPbf;
 begin
-  if FPassFinished then
+  if FPassFinished or (not FPassArmed) then
     Exit;
   if ProfStage <> psLoadPbf then
     Exit;
@@ -501,10 +525,11 @@ end;
 
 procedure ProfBeginBuild;
 begin
-  if FPassFinished then
+  if FPassFinished or (not FPassArmed) then
     Exit;
   if ProfStage <> psNone then
     Exit;
+  StartTotalMetrics;
   BeginStageMetrics(psBuildScene);
   ProfStage := psBuildScene;
 end;
@@ -512,7 +537,7 @@ end;
 procedure ProfBeginRenderIfReady(AReady: Boolean; out AStarted: Boolean);
 begin
   AStarted := False;
-  if FPassFinished then
+  if FPassFinished or (not FPassArmed) then
     Exit;
   {$ifdef PROFILE_BUILD_SCENE}
   if ProfStage <> psBuildScene then
@@ -527,6 +552,7 @@ begin
     Exit;
   {$endif}
   {$ifdef PROFILE_RENDER_SCENE}
+  StartTotalMetrics;
   BeginStageMetrics(psRenderReady);
   ProfStage := psRenderReady;
   AStarted := True;
@@ -537,7 +563,7 @@ end;
 
 procedure ProfEndRender;
 begin
-  if FPassFinished then
+  if FPassFinished or (not FPassArmed) then
     Exit;
   if ProfStage <> psRenderReady then
     Exit;

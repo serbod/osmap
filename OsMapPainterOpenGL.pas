@@ -33,6 +33,9 @@ type
   public
     Ref: TObjectFileRef;
     Kind: TPreparedObjectKind;
+    Slot: Integer;             // Builder slot index, -1 if not assigned
+    ListIndex: Integer;        // Index in builder committed list
+    Tag: Int64;                // Unique commit generation tag
     BBox: TGeoBox;
     Items: TList; // owned TSceneItem objects (polygons for areas, lines for ways)
     TextLabels: TTextLabelList;
@@ -194,6 +197,9 @@ begin
   inherited Create;
   Ref := ARef;
   Kind := AKind;
+  Slot := -1;
+  ListIndex := -1;
+  Tag := 0;
   BBox.Invalidate();
   Items := TList.Create;
   TextLabels := TTextLabelList.Create(True);

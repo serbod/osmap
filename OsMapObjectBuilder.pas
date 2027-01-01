@@ -50,6 +50,7 @@ type
   TBuilderCommand = record
     Kind: TBuilderCommandKind;
     Epoch: Integer;
+    Slot: Integer;
     Obj: TPreparedObject;
     Ref: TObjectFileRef;
   end;
@@ -86,7 +87,10 @@ type
     FActive: Boolean;
     FView: TViewRect;
     FViewValid: Boolean;
-    FCommitted: TStringList; // sorted, key -> TPreparedObject
+    FCommittedList: TList;                    // committed objects, for label pass
+    FCommittedBySlot: array of TPreparedObject; // slot -> committed object
+    FNextCommitTag: Int64;                    // unique generation tag for scene items
+    FNeedSweep: Boolean;                      // scene has stale builder items
     FLabelsDirty: Boolean;
     FLastLabelPassTime: QWord;
     FPassTextLabels: TTextLabelList;   // non-owning scratch list
@@ -97,7 +101,7 @@ type
     FWorkerPainter: TMapPainterOpenGL;
     FWorkerProjection: TMercatorProjection;
     FWorkerParams: TMapParameter;
-    FObjectState: array of Byte; // per-object state: none / prepared / skipped (worker)
+    FObjectState: array of Byte; // per-object state flag mask: prepared / skipped (worker)
     FPreparedCount: Integer;
     FSkippedCount: Integer;
     FWorkerStatus: string;
@@ -111,9 +115,11 @@ type
     procedure SetWorkerError(const AValue: string);
     procedure ClearCommitted;
     procedure DiscardCommands;
-    procedure CommitObject(APainter: TMapPainterOpenGL; AObj: TPreparedObject);
-    procedure RemoveCommitted(APainter: TMapPainterOpenGL;
-      const ARef: TObjectFileRef);
+    procedure RemoveFromCommittedList(AObj: TPreparedObject);
+    procedure CommitObject(APainter: TMapPainterOpenGL; AObj: TPreparedObject;
+      ASlot: Integer);
+    procedure RemoveCommitted(ASlot: Integer);
+    procedure SweepScene(APainter: TMapPainterOpenGL);
 
     procedure WorkerResetEpoch;
     procedure WorkerInitLevel(ALevel: Integer; ADpi: TReal);
@@ -129,8 +135,8 @@ type
     function WorkerPrepareWay(AWay: TMapWay): TPreparedObject;
     function WorkerPrepareNode(ANode: TMapNode): TPreparedObject;
     function WorkerDeliver(AObj: TPreparedObject;
-      const AReq: TBuilderRequest): Boolean;
-    procedure WorkerEvict(const ARef: TObjectFileRef; AEpoch: Integer);
+      const AReq: TBuilderRequest; ASlot: Integer): Boolean;
+    procedure WorkerEvict(const ARef: TObjectFileRef; AEpoch, ASlot: Integer);
   public
     constructor Create(AData: TMapData; AStyleConfig: TStyleConfig;
       ABaseParameters: TMapParameter);
@@ -162,7 +168,6 @@ type
     property Epoch: Integer read FEpoch;
   end;
 
-function RefKey(ARefType: TRefType; AOffset: TFileOffset): string; inline;
 function ViewRectToBox(AProjection: TProjection; AX, AY, AW, AH: TReal): TGeoBox;
 
 implementation
@@ -171,13 +176,8 @@ uses OsMapProfile;
 
 const
   ObjectStateNone = 0;
-  ObjectStatePrepared = 1;
-  ObjectStateSkipped = 2;
-
-function RefKey(ARefType: TRefType; AOffset: TFileOffset): string;
-begin
-  Result := IntToStr(Ord(ARefType)) + ':' + IntToStr(AOffset);
-end;
+  ObjectStatePrepared = 1; // bit flag: object prepared and has visible content
+  ObjectStateSkipped = 2;  // bit flag: object has no visible content at level
 
 function ViewRectToBox(AProjection: TProjection; AX, AY, AW, AH: TReal): TGeoBox;
 var
@@ -337,10 +337,10 @@ begin
   FLabelsDirty := False;
   FLastLabelPassTime := 0;
 
-  FCommitted := TStringList.Create;
-  FCommitted.Sorted := True;
-  FCommitted.CaseSensitive := True;
-  FCommitted.Duplicates := dupError;
+  FCommittedList := TList.Create;
+  FCommittedBySlot := nil;
+  FNextCommitTag := 0;
+  FNeedSweep := False;
   FPassTextLabels := TTextLabelList.Create(False);
   FPassContourLabels := TContourLabelList.Create(False);
 
@@ -371,7 +371,8 @@ begin
   FObjectState := nil;
   FreeAndNil(FPassTextLabels);
   FreeAndNil(FPassContourLabels);
-  FreeAndNil(FCommitted);
+  FreeAndNil(FCommittedList);
+  FCommittedBySlot := nil;
   FreeAndNil(FIdleEvent);
   FreeAndNil(FWakeEvent);
   FreeAndNil(FLock);
@@ -443,10 +444,18 @@ end;
 procedure TObjectBuilder.ClearCommitted;
 var
   i: Integer;
+  Obj: TPreparedObject;
 begin
-  for i := 0 to FCommitted.Count - 1 do
-    TObject(FCommitted.Objects[i]).Free;
-  FCommitted.Clear;
+  for i := 0 to FCommittedList.Count - 1 do
+  begin
+    Obj := TPreparedObject(FCommittedList[i]);
+    Obj.ListIndex := -1;
+    Obj.Free;
+  end;
+  if FCommittedList.Count > 0 then
+    FNeedSweep := True;
+  FCommittedList.Clear;
+  FCommittedBySlot := nil;
 end;
 
 procedure TObjectBuilder.DiscardCommands;
@@ -467,12 +476,37 @@ begin
       Cmds[i].Obj.Free;
 end;
 
+procedure TObjectBuilder.RemoveFromCommittedList(AObj: TPreparedObject);
+var
+  Idx, Last: Integer;
+  LastObj: TPreparedObject;
+begin
+  Idx := AObj.ListIndex;
+  if (Idx < 0) or (Idx >= FCommittedList.Count) or
+     (TPreparedObject(FCommittedList[Idx]) <> AObj) then
+  begin
+    Idx := FCommittedList.IndexOf(AObj);
+    if Idx < 0 then
+      Exit;
+  end;
+  Last := FCommittedList.Count - 1;
+  if Idx <> Last then
+  begin
+    LastObj := TPreparedObject(FCommittedList[Last]);
+    FCommittedList[Idx] := LastObj;
+    LastObj.ListIndex := Idx;
+  end;
+  FCommittedList.Delete(Last);
+  AObj.ListIndex := -1;
+end;
+
 procedure TObjectBuilder.CommitObject(APainter: TMapPainterOpenGL;
-  AObj: TPreparedObject);
+  AObj: TPreparedObject; ASlot: Integer);
 var
   Scene: TScene;
   Layer: TSceneLayer;
-  i, Idx: Integer;
+  Item: TSceneItem;
+  i: Integer;
   OldObj: TPreparedObject;
 begin
   if not Assigned(AObj) then
@@ -482,15 +516,29 @@ begin
   {$endif}
   Scene := APainter.Scene;
 
-  // replace previous committed instance of same object, if any
-  Idx := FCommitted.IndexOf(AObj.Key);
-  if Idx >= 0 then
+  if ASlot >= Length(FCommittedBySlot) then
+    SetLength(FCommittedBySlot,
+      Max(ASlot + 1, Length(FCommittedBySlot) * 2));
+
+  // replace previous committed instance in this slot, if any
+  OldObj := FCommittedBySlot[ASlot];
+  if Assigned(OldObj) then
   begin
-    OldObj := TPreparedObject(FCommitted.Objects[Idx]);
-    FCommitted.Delete(Idx);
-    Scene.RemoveObject(OldObj.Ref);
+    FCommittedBySlot[ASlot] := nil;
+    RemoveFromCommittedList(OldObj);
     OldObj.Free;
+    // stale scene items of old object will be removed by sweep
+    FNeedSweep := True;
   end;
+
+  Inc(FNextCommitTag);
+  if FNextCommitTag = 0 then
+    Inc(FNextCommitTag);
+  AObj.Slot := ASlot;
+  AObj.Tag := FNextCommitTag;
+  AObj.ListIndex := FCommittedList.Count;
+  FCommittedList.Add(AObj);
+  FCommittedBySlot[ASlot] := AObj;
 
   if AObj.Items.Count > 0 then
   begin
@@ -502,40 +550,91 @@ begin
     if Assigned(Layer) then
     begin
       for i := 0 to AObj.Items.Count - 1 do
-        Layer.AddItemSorted(TSceneItem(AObj.Items[i]));
+      begin
+        Item := TSceneItem(AObj.Items[i]);
+        Item.Slot := ASlot;
+        Item.OwnerTag := AObj.Tag;
+        Layer.AddItemSorted(Item);
+      end;
       AObj.Items.Clear;
     end;
   end;
-
-  FCommitted.AddObject(AObj.Key, AObj);
   {$ifdef PROFILE_BUILD_SCENE}
   ProfLeave(pnCommitObject);
   {$endif}
 end;
 
-procedure TObjectBuilder.RemoveCommitted(APainter: TMapPainterOpenGL;
-  const ARef: TObjectFileRef);
+procedure TObjectBuilder.RemoveCommitted(ASlot: Integer);
 var
-  K: string;
-  Idx: Integer;
   Obj: TPreparedObject;
 begin
   {$ifdef PROFILE_BUILD_SCENE}
   ProfEnter(pnRemoveCommitted);
   {$endif}
-  K := RefKey(ARef.RefType, ARef.Offset);
-  Idx := FCommitted.IndexOf(K);
-  if Idx >= 0 then
-  begin
-    Obj := TPreparedObject(FCommitted.Objects[Idx]);
-    FCommitted.Delete(Idx);
-    APainter.Scene.RemoveObject(ARef);
-    Obj.Free;
-  end
+  if (ASlot >= 0) and (ASlot < Length(FCommittedBySlot)) then
+    Obj := FCommittedBySlot[ASlot]
   else
-    APainter.Scene.RemoveObject(ARef);
+    Obj := nil;
+  if Assigned(Obj) then
+  begin
+    FCommittedBySlot[ASlot] := nil;
+    RemoveFromCommittedList(Obj);
+    Obj.Free;
+  end;
+  // remove associated scene items in one pass after the command batch
+  FNeedSweep := True;
   {$ifdef PROFILE_BUILD_SCENE}
   ProfLeave(pnRemoveCommitted);
+  {$endif}
+end;
+
+procedure TObjectBuilder.SweepScene(APainter: TMapPainterOpenGL);
+var
+  Scene: TScene;
+
+  procedure SweepLayer(ALayer: TSceneLayer);
+  var
+    i, Slot, Count: Integer;
+    Item: TSceneItem;
+    OwnerTag: Int64;
+    Indices: array of Integer;
+  begin
+    if not Assigned(ALayer) then
+      Exit;
+    Count := ALayer.Count;
+    SetLength(Indices, 0);
+    for i := 0 to Count - 1 do
+    begin
+      Item := ALayer.Items[i];
+      Slot := Item.Slot;
+      if Slot < 0 then
+        Continue;
+      if (Slot < Length(FCommittedBySlot)) and
+         Assigned(FCommittedBySlot[Slot]) then
+        OwnerTag := FCommittedBySlot[Slot].Tag
+      else
+        OwnerTag := 0;
+      if (Slot >= Length(FObjectState)) or
+         ((FObjectState[Slot] and ObjectStatePrepared) = 0) or
+         (Item.OwnerTag <> OwnerTag) then
+      begin
+        SetLength(Indices, Length(Indices) + 1);
+        Indices[High(Indices)] := i;
+      end;
+    end;
+    if Length(Indices) > 0 then
+      ALayer.RemoveItems(Indices);
+  end;
+
+begin
+  {$ifdef PROFILE_BUILD_SCENE}
+  ProfEnter(pnSceneRemoveObject);
+  {$endif}
+  Scene := APainter.Scene;
+  SweepLayer(Scene.GetBuiltinLayer(SceneLayerAreas));
+  SweepLayer(Scene.GetBuiltinLayer(SceneLayerWays));
+  {$ifdef PROFILE_BUILD_SCENE}
+  ProfLeave(pnSceneRemoveObject);
   {$endif}
 end;
 
@@ -565,7 +664,7 @@ begin
   FWakeEvent.SetEvent;
 
   {$ifdef PROFILE_BUILD_SCENE}
-  ProfSample(atBuildBuilderCommitted, FCommitted.Count);
+  ProfSample(atBuildBuilderCommitted, FCommittedList.Count);
   ProfSample(atBuildBuilderCommandsUsed, FCommandCount);
   ProfSample(atBuildBuilderCommandsCap, Length(FCommands));
   ProfSample(atBuildPassTextLabels, FPassTextLabels.Count);
@@ -626,6 +725,11 @@ begin
   FLabelsDirty := True;
   Result := True;
 
+  {$ifdef PROFILE_BUILD_SCENE}
+  // view changed by pan/zoom/resize: a new builder pass starts here
+  ProfBeginBuild;
+  {$endif}
+
   FLock.Enter;
   try
     if FRequest.Active then
@@ -670,6 +774,12 @@ begin
   {$endif}
   if Length(Cmds) = 0 then
   begin
+    if FActive and FNeedSweep then
+    begin
+      FNeedSweep := False;
+      SweepScene(APainter);
+      Result := True;
+    end;
     {$ifdef PROFILE_BUILD_SCENE}
     ProfLeave(pnProcessResults);
     {$endif}
@@ -688,20 +798,25 @@ begin
     case Cmd.Kind of
       bckAddObject:
         begin
-          CommitObject(APainter, Cmd.Obj);
+          CommitObject(APainter, Cmd.Obj, Cmd.Slot);
           Result := True;
         end;
       bckRemoveObject:
         begin
-          RemoveCommitted(APainter, Cmd.Ref);
+          RemoveCommitted(Cmd.Slot);
           Result := True;
         end;
     end;
   end;
+  if FNeedSweep then
+  begin
+    FNeedSweep := False;
+    SweepScene(APainter);
+  end;
   if Result then
     FLabelsDirty := True;
   {$ifdef PROFILE_BUILD_SCENE}
-  ProfSample(atBuildBuilderCommitted, FCommitted.Count);
+  ProfSample(atBuildBuilderCommitted, FCommittedList.Count);
   {$endif}
   {$ifdef PROFILE_BUILD_SCENE}
   ProfLeave(pnProcessResults);
@@ -748,9 +863,9 @@ begin
     FView.Width + 2 * Margin, FView.Height + 2 * Margin);
   if Box.Valid then
   begin
-    for i := 0 to FCommitted.Count - 1 do
+    for i := 0 to FCommittedList.Count - 1 do
     begin
-      Obj := TPreparedObject(FCommitted.Objects[i]);
+      Obj := TPreparedObject(FCommittedList[i]);
       if (Obj.TextLabels.Count = 0) and (Obj.ContourLabels.Count = 0) then
         Continue;
       if Obj.BBox.Valid and (not Obj.BBox.IsIntersects(Box)) then
@@ -763,7 +878,7 @@ begin
   end;
 
   {$ifdef PROFILE_BUILD_SCENE}
-  ProfSample(atBuildBuilderCommitted, FCommitted.Count);
+  ProfSample(atBuildBuilderCommitted, FCommittedList.Count);
   ProfSample(atBuildPassTextLabels, FPassTextLabels.Count);
   ProfSample(atBuildPassContourLabels, FPassContourLabels.Count);
   {$endif}
@@ -792,7 +907,7 @@ begin
   if not FActive then
     Result := 'Objects: suspended'
   else
-    Result := Format('Objects: %d committed, worker: %s', [FCommitted.Count, WorkerState]);
+    Result := Format('Objects: %d committed, worker: %s', [FCommittedList.Count, WorkerState]);
   if Err <> '' then
     Result := Result + ' [error: ' + Err + ']';
 end;
@@ -1005,7 +1120,7 @@ begin
       O := WorkerPrepareArea(AArea, AOrderIndex);
       if Assigned(O) then
       begin
-        if WorkerDeliver(O, AReq) then
+        if WorkerDeliver(O, AReq, ASlot) then
         begin
           FObjectState[ASlot] := ObjectStatePrepared;
           Inc(FPreparedCount);
@@ -1026,7 +1141,7 @@ begin
       begin
         FObjectState[ASlot] := ObjectStateNone;
         Dec(FPreparedCount);
-        WorkerEvict(AArea.GetObjectFileRef(), AReq.Epoch);
+        WorkerEvict(AArea.GetObjectFileRef(), AReq.Epoch, ASlot);
       end;
       ObjectStateSkipped:
       begin
@@ -1059,7 +1174,7 @@ begin
       O := WorkerPrepareWay(AWay);
       if Assigned(O) then
       begin
-        if WorkerDeliver(O, AReq) then
+        if WorkerDeliver(O, AReq, ASlot) then
         begin
           FObjectState[ASlot] := ObjectStatePrepared;
           Inc(FPreparedCount);
@@ -1080,7 +1195,7 @@ begin
         begin
           FObjectState[ASlot] := ObjectStateNone;
           Dec(FPreparedCount);
-          WorkerEvict(AWay.GetObjectFileRef(), AReq.Epoch);
+          WorkerEvict(AWay.GetObjectFileRef(), AReq.Epoch, ASlot);
         end;
       ObjectStateSkipped:
         begin
@@ -1113,7 +1228,7 @@ begin
       O := WorkerPrepareNode(ANode);
       if Assigned(O) then
       begin
-        if WorkerDeliver(O, AReq) then
+        if WorkerDeliver(O, AReq, ASlot) then
         begin
           FObjectState[ASlot] := ObjectStatePrepared;
           Inc(FPreparedCount);
@@ -1137,7 +1252,7 @@ begin
           begin
             FObjectState[ASlot] := ObjectStateNone;
             Dec(FPreparedCount);
-            WorkerEvict(ANode.GetObjectFileRef(), AReq.Epoch);
+            WorkerEvict(ANode.GetObjectFileRef(), AReq.Epoch, ASlot);
           end;
         ObjectStateSkipped:
           begin
@@ -1233,7 +1348,7 @@ begin
 end;
 
 function TObjectBuilder.WorkerDeliver(AObj: TPreparedObject;
-  const AReq: TBuilderRequest): Boolean;
+  const AReq: TBuilderRequest; ASlot: Integer): Boolean;
 var
   Cmd: TBuilderCommand;
 begin
@@ -1243,6 +1358,7 @@ begin
   {$endif}
   Cmd.Kind := bckAddObject;
   Cmd.Epoch := AReq.Epoch;
+  Cmd.Slot := ASlot;
   Cmd.Obj := AObj;
   Cmd.Ref.Invalidate();
   FLock.Enter;
@@ -1262,12 +1378,14 @@ begin
   {$endif}
 end;
 
-procedure TObjectBuilder.WorkerEvict(const ARef: TObjectFileRef; AEpoch: Integer);
+procedure TObjectBuilder.WorkerEvict(const ARef: TObjectFileRef;
+  AEpoch, ASlot: Integer);
 var
   Cmd: TBuilderCommand;
 begin
   Cmd.Kind := bckRemoveObject;
   Cmd.Epoch := AEpoch;
+  Cmd.Slot := ASlot;
   Cmd.Obj := nil;
   Cmd.Ref := ARef;
   FLock.Enter;
